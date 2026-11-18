@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linked notes</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="canvas">
+  <div id="editor" contenteditable="true" spellcheck="false" aria-label="Notes"></div>
+  <svg id="lines" aria-hidden="true"></svg>
+  <div id="boxes"></div>
+</div>
+<button id="link-btn" type="button" hidden>Link selection</button>
+<div id="status" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

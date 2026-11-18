@@ -1,0 +1,93 @@
+:root {
+  --bg: #222120;
+  --text: #f4f2ee;
+  --muted: #8d8984;
+  --line: #3d52ff;
+  --box-bg: #2b2a28;
+  --box-border: #44413e;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); }
+
+#canvas {
+  position: relative;
+  min-height: 100vh;
+  padding: 64px 0 160px 76px;
+}
+#editor {
+  width: min(62ch, 56vw);
+  font-size: 22px;
+  line-height: 1.64;
+  white-space: pre-wrap;
+  outline: none;
+  min-height: 60vh;
+  caret-color: var(--text);
+}
+#editor:empty::before {
+  content: "Start typing. Select a word and press Ctrl/Cmd+L to attach a note.";
+  color: var(--muted);
+}
+#editor .link {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+#editor .link.active { text-decoration-color: var(--line); }
+
+#lines {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+#lines path { fill: none; stroke: var(--line); stroke-width: 1.5; }
+
+.box {
+  position: absolute;
+  min-width: 180px;
+  max-width: 420px;
+  background: var(--box-bg);
+  border: 1px solid var(--box-border);
+  border-radius: 4px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.35);
+}
+.box.active { border-color: var(--line); }
+.box-bar {
+  display: flex; justify-content: space-between; align-items: center;
+  height: 22px; padding: 0 4px 0 8px;
+  cursor: grab; touch-action: none; user-select: none;
+  border-bottom: 1px solid var(--box-border);
+  color: var(--muted); font-size: 12px;
+}
+.box-bar:active { cursor: grabbing; }
+.box-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+.box-del {
+  background: none; border: 0; color: var(--muted);
+  font-size: 16px; line-height: 1; cursor: pointer; padding: 0 4px;
+}
+.box-del:hover, .box-del:focus-visible { color: var(--text); }
+.box-body {
+  padding: 8px 10px 10px;
+  font-size: 18px; line-height: 1.45;
+  white-space: pre-wrap;
+  outline: none;
+  min-height: 2.2em;
+}
+
+#link-btn {
+  position: fixed; right: 24px; bottom: 24px;
+  background: var(--text); color: var(--bg);
+  border: 0; border-radius: 4px;
+  padding: 8px 14px; font: 600 14px var(--font); cursor: pointer;
+}
+#link-btn[hidden] { display: none; }
+#status { position: fixed; left: 24px; bottom: 16px; color: var(--muted); font-size: 12px; }
+
+:focus-visible { outline: 2px solid var(--line); outline-offset: 2px; }
+
+@media (max-width: 800px) {
+  #canvas { padding-left: 24px; }
+  #editor { width: 90vw; font-size: 18px; }
+}
