@@ -14,6 +14,9 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font-family: 
   min-height: 100vh;
   padding: 40px 0 120px 48px;
 }
+#canvas { cursor: grab; }
+#canvas.panning, #canvas.panning * { cursor: grabbing !important; user-select: none; }
+#editor, .box-body { cursor: text; }
 #editor {
   width: min(64ch, 56vw);
   font-size: 14px;
@@ -24,7 +27,7 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font-family: 
   caret-color: var(--text);
 }
 #editor:empty::before {
-  content: "Start typing. Select text and press Ctrl/Cmd+L to attach a note.";
+  content: "Start typing. Select text: Alt+L link, Alt+H highlight, Alt+R red.";
   color: var(--muted);
 }
 .link {

@@ -225,7 +225,21 @@
 
   /* ---------- connectors ---------- */
 
+  // Keep scrollable room past the furthest note so the canvas can be scrolled freely.
+  function fitCanvas() {
+    let w = 0, h = 0;
+    for (const id of Object.keys(boxes)) {
+      const el = boxEl(id);
+      if (!el) continue;
+      w = Math.max(w, boxes[id].x + el.offsetWidth);
+      h = Math.max(h, boxes[id].y + el.offsetHeight);
+    }
+    canvas.style.minWidth = Math.max(window.innerWidth, w + 600) + "px";
+    canvas.style.minHeight = Math.max(window.innerHeight, h + 600) + "px";
+  }
+
   function redraw() {
+    fitCanvas();
     svg.replaceChildren();
     const c = canvas.getBoundingClientRect();
     for (const id of Object.keys(boxes)) {
@@ -281,12 +295,55 @@
   linkBtn.addEventListener("mousedown", (e) => e.preventDefault());
   linkBtn.addEventListener("click", createLink);
 
+  // Shortcuts (Alt is Option on Mac):
+  //   Alt+L or Ctrl/Cmd+L  link selection
+  //   Alt+H                highlight selection
+  //   Alt+R                red text
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyL") {
       e.preventDefault();
       createLink();
+      return;
     }
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.code === "KeyL") { e.preventDefault(); createLink(); }
+    else if (e.code === "KeyH") { e.preventDefault(); toggleFormat(HIGHLIGHT); }
+    else if (e.code === "KeyR") { e.preventDefault(); toggleFormat(RED); }
   });
+
+  // Drag empty canvas (or use the middle mouse button) to pan.
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!(e.button === 1 || (e.button === 0 && e.target === canvas))) return;
+    e.preventDefault();
+    let lx = e.clientX, ly = e.clientY;
+    canvas.classList.add("panning");
+    const move = (ev) => {
+      window.scrollBy(lx - ev.clientX, ly - ev.clientY);
+      lx = ev.clientX;
+      ly = ev.clientY;
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      canvas.classList.remove("panning");
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  });
+
+  // Text formatting: toggles on the current selection, in the editor or in any note.
+  const HIGHLIGHT = { cmd: "hiliteColor", on: "#6b5a00", rgb: "rgb(107,90,0)", off: "transparent" };
+  const RED = { cmd: "foreColor", on: "#ff5a5a", rgb: "rgb(255,90,90)", off: "#e8e8e8" };
+
+  function toggleFormat(f) {
+    const a = document.activeElement;
+    if (!a || !a.closest || !a.closest("#editor, .box-body")) return;
+    document.execCommand("styleWithCSS", false, true);
+    const cur = (document.queryCommandValue(f.cmd) || "").replace(/\s/g, "");
+    document.execCommand(f.cmd, false, cur === f.rgb ? f.off : f.on);
+  }
 
   window.addEventListener("resize", redraw);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(redraw);
