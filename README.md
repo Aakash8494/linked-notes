@@ -8,7 +8,7 @@ Plain-text notes where any word can be linked to a movable side note.
 - The canvas scrolls freely in every direction. Drag empty space (or use the middle mouse button) to pan.
 - The word is underlined and joined by a line to a new note box.
 - Notes are editable too: select text inside a note and link it to another note. Links can go as deep as you like.
-- Drag a note by its top bar. Delete it with `×` (the link is removed too, along with any notes linked from inside it).
+- Drag a note by its top bar. Delete it with `×` (the link is removed too, along with any notes linked from inside it). `Ctrl/Cmd+Z` right after a delete brings it back.
 - Click a linked word, in the editor or in a note, to jump to its note. `Alt`+click to edit the word itself.
 
 ## Run

@@ -89,6 +89,7 @@
     if (!s || s.el.closest(".link")) return; // no nesting of one link in another
     const { range } = s;
 
+    deletionIsLatest = false;
     const id = uid();
     const span = document.createElement("span");
     span.className = "link";
@@ -154,8 +155,39 @@
     });
     body.addEventListener("focus", () => setActive(id));
     body.addEventListener("paste", pastePlain);
-    del.addEventListener("click", () => removeBox(id));
+    del.addEventListener("click", () => {
+      pushUndo();
+      removeBox(id);
+    });
     bar.addEventListener("pointerdown", (e) => startDrag(e, id, el, bar));
+  }
+
+  /* ---------- undo for deleted notes ---------- */
+
+  // Snapshots taken just before a note is deleted with the × button.
+  // Ctrl/Cmd+Z restores them as long as nothing else was edited since.
+  const undoStack = [];
+  let deletionIsLatest = false;
+
+  function pushUndo() {
+    undoStack.push({
+      html: editor.innerHTML,
+      boxes: JSON.parse(JSON.stringify(boxes)),
+    });
+    if (undoStack.length > 50) undoStack.shift();
+    deletionIsLatest = true;
+  }
+
+  function undoDelete() {
+    const snap = undoStack.pop();
+    if (!snap) return;
+    editor.innerHTML = snap.html;
+    boxes = snap.boxes;
+    boxesEl.replaceChildren();
+    for (const id of Object.keys(boxes)) renderBox(id);
+    redraw();
+    scheduleSave();
+    if (!undoStack.length) deletionIsLatest = false;
   }
 
   // Removing a note also removes every note linked from inside it.
@@ -213,6 +245,7 @@
       redraw();
     };
     const up = () => {
+      deletionIsLatest = false;
       bar.removeEventListener("pointermove", move);
       bar.removeEventListener("pointerup", up);
       bar.removeEventListener("pointercancel", up);
@@ -299,7 +332,15 @@
   //   Alt+L or Ctrl/Cmd+L  link selection
   //   Alt+H                highlight selection
   //   Alt+R                red text
+  // Any typing or formatting after a deletion hands Ctrl/Cmd+Z back to the browser.
+  document.addEventListener("input", () => { deletionIsLatest = false; });
+
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyZ" && deletionIsLatest && undoStack.length) {
+      e.preventDefault();
+      undoDelete();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyL") {
       e.preventDefault();
       createLink();
