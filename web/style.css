@@ -94,6 +94,7 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font-family: 
   min-width: 80px;
   max-width: 320px;
 }
+.box.orphan .box-body { opacity: .6; }
 .box-bar {
   position: absolute; top: -16px; left: 0; right: 0; height: 16px;
   display: flex; justify-content: flex-end; align-items: center;

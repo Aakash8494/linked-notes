@@ -24,6 +24,8 @@ Flags: `-addr 127.0.0.1:8080`, `-data notes` (directory, one JSON file per note 
 
 Each file is saved as `notes/<id>.json` by the Go server (stdlib only, frontend embedded in the binary). A `data.json` from an earlier version is imported as "Untitled" on first run.
 
+Before a save overwrites a file, the previous version is copied to `notes/.history/<id>/` (at most one copy every 20 seconds, immediately on a big shrink or a delete; newest 100 kept). To restore, copy a history file over `notes/<id>.json`.
+
 ## Layout
 
 ```

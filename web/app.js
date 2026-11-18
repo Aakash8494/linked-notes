@@ -72,7 +72,6 @@
     boxes = data.boxes || {};
     boxesEl.replaceChildren();
     for (const bid of Object.keys(boxes)) renderBox(bid);
-    for (const bid of Object.keys(boxes)) if (boxes[bid] && !anchor(bid)) removeBox(bid, true);
     canvas.querySelectorAll(".link").forEach((a) => {
       if (!boxes[a.dataset.id]) unwrap(a);
     });
@@ -380,10 +379,18 @@
     }
   }
 
-  // A link whose text was fully deleted leaves an empty span: drop it and its note.
+  // Repairs link spans after an edit. Pressing Enter at the end of a link makes the
+  // browser clone the span (same id, empty), so keep only the first non-empty span per
+  // id and unwrap the rest. A note is never deleted here, even if its link text is gone.
   function cleanEmpty() {
+    const seen = new Set();
     canvas.querySelectorAll(".link").forEach((a) => {
-      if (!a.textContent) removeBox(a.dataset.id, true);
+      const id = a.dataset.id;
+      if (!a.textContent || seen.has(id)) {
+        unwrap(a);
+        return;
+      }
+      seen.add(id);
     });
     // a [[file link]] that was edited into something else stops being a link
     canvas.querySelectorAll(".wiki").forEach((w) => {
@@ -453,6 +460,7 @@
     for (const id of Object.keys(boxes)) {
       const a = anchor(id);
       const el = boxEl(id);
+      if (el) el.classList.toggle("orphan", !a);
       if (!a || !el) continue;
       const label = el.querySelector(".box-bar span");
       if (label.textContent !== a.textContent) label.textContent = a.textContent;

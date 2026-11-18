@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed web
@@ -87,6 +88,35 @@ func (s *store) list() []listItem {
 		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
 	})
 	return items
+}
+
+// snapshot copies the current file into notes/.history/<id>/ before it is overwritten
+// or deleted. At most one copy per 20 seconds, unless force is set (big shrink, delete).
+// The newest 100 copies are kept.
+func (s *store) snapshot(id string, force bool) {
+	old, err := os.ReadFile(s.path(id))
+	if err != nil {
+		return
+	}
+	dir := filepath.Join(s.dir, ".history", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	if n := len(entries); n > 0 && !force {
+		if info, err := entries[n-1].Info(); err == nil && time.Since(info.ModTime()) < 20*time.Second {
+			return
+		}
+	}
+	name := time.Now().UTC().Format("20060102-150405.000") + ".json"
+	if writeAtomic(filepath.Join(dir, name), old) != nil {
+		return
+	}
+	entries, _ = os.ReadDir(dir)
+	for len(entries) > 100 {
+		os.Remove(filepath.Join(dir, entries[0].Name()))
+		entries = entries[1:]
+	}
 }
 
 // /api/files: GET lists files, POST creates one.
@@ -161,12 +191,16 @@ func (s *store) item(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid body", http.StatusBadRequest)
 			return
 		}
+		prev, _ := os.ReadFile(s.path(id))
+		shrank := len(prev) > 200 && len(b)*10 < len(prev)*7
+		s.snapshot(id, shrank)
 		if err := writeAtomic(s.path(id), b); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
+		s.snapshot(id, true)
 		if err := os.Remove(s.path(id)); err != nil && !os.IsNotExist(err) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
