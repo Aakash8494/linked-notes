@@ -6,7 +6,6 @@
   const linkBtn = document.getElementById("link-btn");
   const statusEl = document.getElementById("status");
   const NS = "http://www.w3.org/2000/svg";
-  const LS_KEY = "linked-notes";
 
   // boxes: id -> { x, y, html }  (x/y relative to the canvas)
   let boxes = {};
@@ -17,7 +16,25 @@
   const boxEl = (id) => boxesEl.querySelector(`.box[data-id="${id}"]`);
   const anchor = (id) => canvas.querySelector(`.link[data-id="${id}"]`);
 
-  /* ---------- persistence ---------- */
+  /* ---------- files & persistence ---------- */
+
+  const sidebar = document.getElementById("sidebar");
+  const filesEl = document.getElementById("files");
+  const CUR_KEY = "linked-notes:current";
+  let files = [];     // [{ id, name }]
+  let current = null; // the entry of `files` that is open
+
+  const api = async (url, opts) => {
+    const res = await fetch(url, opts);
+    if (!res.ok) throw new Error(res.statusText);
+    return res.status === 204 ? null : res.json();
+  };
+  const withBody = (method, body) => ({
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const sortFiles = () => files.sort((a, b) => a.name.localeCompare(b.name));
 
   function scheduleSave() {
     clearTimeout(saveTimer);
@@ -26,40 +43,149 @@
   }
 
   async function save() {
-    const data = JSON.stringify({ html: editor.innerHTML, boxes });
-    try { localStorage.setItem(LS_KEY, data); } catch (_) {}
+    clearTimeout(saveTimer);
+    if (!current) return;
     try {
-      const res = await fetch("/api/note", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: data,
-      });
-      if (!res.ok) throw new Error(res.statusText);
+      await api(`/api/files/${current.id}`, withBody("PUT", { name: current.name, html: editor.innerHTML, boxes }));
       statusEl.textContent = "Saved";
     } catch (_) {
-      statusEl.textContent = "Saved in this browser only";
+      statusEl.textContent = "Save failed";
     }
   }
 
-  async function load() {
-    let data = null;
+  async function openFile(id) {
+    if (current) await save();
+    let data;
     try {
-      const res = await fetch("/api/note");
-      if (res.ok) data = await res.json();
-    } catch (_) {}
-    if (!data) {
-      try { data = JSON.parse(localStorage.getItem(LS_KEY)); } catch (_) {}
+      data = await api(`/api/files/${id}`);
+    } catch (_) {
+      statusEl.textContent = "Could not open file";
+      return;
     }
-    if (!data) return;
+    current = files.find((f) => f.id === id) || { id, name: data.name || "Untitled" };
+    try { localStorage.setItem(CUR_KEY, id); } catch (_) {}
+
+    undoStack.length = 0;
+    deletionIsLatest = false;
     editor.innerHTML = data.html || "";
     boxes = data.boxes || {};
-    for (const id of Object.keys(boxes)) renderBox(id);
-    for (const id of Object.keys(boxes)) if (boxes[id] && !anchor(id)) removeBox(id, true);
+    boxesEl.replaceChildren();
+    for (const bid of Object.keys(boxes)) renderBox(bid);
+    for (const bid of Object.keys(boxes)) if (boxes[bid] && !anchor(bid)) removeBox(bid, true);
     canvas.querySelectorAll(".link").forEach((a) => {
       if (!boxes[a.dataset.id]) unwrap(a);
     });
     redraw();
+    window.scrollTo(0, 0);
+    renderFiles();
+    statusEl.textContent = "";
   }
+
+  function renderFiles() {
+    filesEl.replaceChildren();
+    for (const f of files) {
+      const li = document.createElement("li");
+      li.className = "file" + (current && f.id === current.id ? " active" : "");
+
+      const name = document.createElement("button");
+      name.className = "file-name";
+      name.type = "button";
+      name.textContent = f.name;
+      name.title = f.name;
+      name.addEventListener("click", () => {
+        if (!current || f.id !== current.id) openFile(f.id);
+      });
+
+      const ren = document.createElement("button");
+      ren.className = "file-act";
+      ren.type = "button";
+      ren.title = "Rename";
+      ren.setAttribute("aria-label", "Rename " + f.name);
+      ren.textContent = "\u270E";
+      ren.addEventListener("click", () => renameFile(f));
+
+      const del = document.createElement("button");
+      del.className = "file-act";
+      del.type = "button";
+      del.title = "Delete file";
+      del.setAttribute("aria-label", "Delete " + f.name);
+      del.textContent = "\u00D7";
+      del.addEventListener("click", () => deleteFile(f));
+
+      li.append(name, ren, del);
+      filesEl.appendChild(li);
+    }
+  }
+
+  async function newFile() {
+    const input = prompt("File name", "Untitled");
+    const name = (input || "").trim();
+    if (!name) return;
+    try {
+      const f = await api("/api/files", withBody("POST", { name }));
+      files.push(f);
+      sortFiles();
+      await openFile(f.id);
+    } catch (_) {
+      statusEl.textContent = "Could not create file";
+    }
+  }
+
+  async function renameFile(f) {
+    const name = (prompt("Rename file", f.name) || "").trim();
+    if (!name || name === f.name) return;
+    try {
+      if (current && f.id === current.id) {
+        f.name = name;
+        await save();
+      } else {
+        const data = await api(`/api/files/${f.id}`);
+        data.name = name;
+        await api(`/api/files/${f.id}`, withBody("PUT", data));
+        f.name = name;
+      }
+      sortFiles();
+      renderFiles();
+    } catch (_) {
+      statusEl.textContent = "Could not rename file";
+    }
+  }
+
+  async function deleteFile(f) {
+    if (!confirm(`Delete "${f.name}"? This cannot be undone.`)) return;
+    try {
+      await api(`/api/files/${f.id}`, { method: "DELETE" });
+    } catch (_) {
+      statusEl.textContent = "Could not delete file";
+      return;
+    }
+    files = files.filter((x) => x.id !== f.id);
+    if (current && current.id === f.id) {
+      clearTimeout(saveTimer);
+      current = null;
+      if (!files.length) files.push(await api("/api/files", withBody("POST", { name: "Untitled" })));
+      await openFile(files[0].id);
+    } else {
+      renderFiles();
+    }
+  }
+
+  async function init() {
+    try {
+      files = await api("/api/files");
+      if (!files.length) files.push(await api("/api/files", withBody("POST", { name: "Untitled" })));
+    } catch (_) {
+      statusEl.textContent = "Server not reachable";
+      return;
+    }
+    sortFiles();
+    let id = null;
+    try { id = localStorage.getItem(CUR_KEY); } catch (_) {}
+    if (!files.some((f) => f.id === id)) id = files[0].id;
+    await openFile(id);
+  }
+
+  document.getElementById("new-file").addEventListener("click", newFile);
 
   /* ---------- anchors ---------- */
 
@@ -267,7 +393,7 @@
       w = Math.max(w, boxes[id].x + el.offsetWidth);
       h = Math.max(h, boxes[id].y + el.offsetHeight);
     }
-    canvas.style.minWidth = Math.max(window.innerWidth, w + 600) + "px";
+    canvas.style.minWidth = Math.max(window.innerWidth - sidebar.offsetWidth, w + 600) + "px";
     canvas.style.minHeight = Math.max(window.innerHeight, h + 600) + "px";
   }
 
@@ -389,5 +515,5 @@
   window.addEventListener("resize", redraw);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(redraw);
 
-  load();
+  init();
 })();

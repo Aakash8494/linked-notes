@@ -7,6 +7,13 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<aside id="sidebar">
+  <div id="sidebar-head">
+    <span>Files</span>
+    <button id="new-file" type="button" title="New file" aria-label="New file">+</button>
+  </div>
+  <ul id="files"></ul>
+</aside>
 <div id="canvas">
   <div id="editor" contenteditable="true" spellcheck="false" aria-label="Notes"></div>
   <svg id="lines" aria-hidden="true"></svg>

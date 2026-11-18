@@ -2,6 +2,7 @@
 
 Plain-text notes where any word can be linked to a movable side note.
 
+- The left panel lists your files. `+` creates one; hover a file to rename (pencil) or delete (×) it.
 - Type freely. Bullets (`-`, `*`, `$`, `^`, anything) are just text.
 - Select a word or phrase, then press `Alt+L` or `Ctrl/Cmd+L` (or click **Link selection**).
 - `Alt+H` highlights the selection, `Alt+R` makes it red. Press again to undo. Alt is Option on Mac.
@@ -18,14 +19,14 @@ go run .
 # http://127.0.0.1:8080
 ```
 
-Flags: `-addr 127.0.0.1:8080`, `-data data.json`.
+Flags: `-addr 127.0.0.1:8080`, `-data notes` (directory, one JSON file per note file).
 
-Notes are saved to `data.json` by the Go server (stdlib only, frontend embedded in the binary). The browser also keeps a `localStorage` copy as a fallback.
+Each file is saved as `notes/<id>.json` by the Go server (stdlib only, frontend embedded in the binary). A `data.json` from an earlier version is imported as "Untitled" on first run.
 
 ## Layout
 
 ```
-main.go        server: static files + GET/PUT /api/note
+main.go        server: static files + /api/files (list, create, read, write, delete)
 web/index.html page
 web/style.css  styles
 web/app.js     editor, links, drag, connector lines

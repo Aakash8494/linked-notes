@@ -9,7 +9,42 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); }
 
+#sidebar {
+  position: fixed; top: 0; left: 0; bottom: 0; width: 220px;
+  background: #050505; border-right: 1px solid #1a1a1a;
+  display: flex; flex-direction: column; z-index: 5;
+  font-size: 13px;
+}
+#sidebar-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 12px 12px 8px 14px; color: var(--muted);
+}
+#new-file {
+  background: none; border: 0; color: var(--muted);
+  font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px;
+}
+#new-file:hover, #new-file:focus-visible { color: var(--text); }
+#files { list-style: none; margin: 0; padding: 0 6px; overflow-y: auto; flex: 1; }
+.file { display: flex; align-items: center; border-radius: 3px; }
+.file:hover { background: #111; }
+.file.active { background: #161616; }
+.file-name {
+  flex: 1; min-width: 0; text-align: left;
+  background: none; border: 0; color: var(--muted);
+  font: inherit; padding: 6px 8px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file.active .file-name, .file:hover .file-name { color: var(--text); }
+.file-act {
+  background: none; border: 0; color: var(--muted);
+  font-size: 13px; line-height: 1; cursor: pointer; padding: 4px;
+  opacity: 0;
+}
+.file:hover .file-act, .file:focus-within .file-act { opacity: 1; }
+.file-act:hover, .file-act:focus-visible { color: var(--text); }
+
 #canvas {
+  margin-left: 220px;
   position: relative;
   min-height: 100vh;
   padding: 40px 0 120px 48px;
@@ -82,11 +117,13 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font-family: 
   padding: 6px 11px; font: 600 12px var(--font); cursor: pointer;
 }
 #link-btn[hidden] { display: none; }
-#status { position: fixed; left: 20px; bottom: 14px; color: var(--muted); font-size: 11px; }
+#status { position: fixed; left: 236px; bottom: 14px; color: var(--muted); font-size: 11px; }
 
 :focus-visible { outline: 1px solid var(--line); outline-offset: 2px; }
 
 @media (max-width: 800px) {
-  #canvas { padding-left: 20px; }
+  #sidebar { width: 150px; }
+  #canvas { margin-left: 150px; padding-left: 20px; }
+  #status { left: 166px; }
   #editor { width: 90vw; }
 }
