@@ -240,7 +240,7 @@
       const last = rects[rects.length - 1];
       const ax = last.right - c.left - 1;
       const bx = boxes[id].x;
-      const by = boxes[id].y + 10; // middle of the drag bar
+      const by = boxes[id].y + 11; // middle of the first line
       const goingUp = by < last.top - c.top;
       const ay = (goingUp ? last.top : last.bottom) - c.top;
       const targetX = ax <= bx ? bx : bx + el.offsetWidth;

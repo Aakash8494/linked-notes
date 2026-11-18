@@ -4,8 +4,6 @@
   --text: #e8e8e8;
   --muted: #6f6f6f;
   --line: #4a5cff;
-  --box-bg: #0b0b0b;
-  --box-border: #262626;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -45,36 +43,34 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font-family: 
 }
 #lines path { fill: none; stroke: var(--line); stroke-width: 1.25; }
 
+/* A note is just another node of text, styled like the root. */
 .box {
   position: absolute;
-  min-width: 150px;
+  min-width: 80px;
   max-width: 320px;
-  background: var(--box-bg);
-  border: 1px solid var(--box-border);
-  border-radius: 3px;
 }
-.box.active { border-color: var(--line); }
 .box-bar {
-  display: flex; justify-content: space-between; align-items: center;
-  height: 20px; padding: 0 2px 0 7px;
+  position: absolute; top: -16px; left: 0; right: 0; height: 16px;
+  display: flex; justify-content: flex-end; align-items: center;
   cursor: grab; touch-action: none; user-select: none;
-  border-bottom: 1px solid var(--box-border);
-  color: var(--muted); font-size: 11px;
+  opacity: 0; transition: opacity .12s;
 }
+.box:hover .box-bar, .box:focus-within .box-bar { opacity: 1; }
 .box-bar:active { cursor: grabbing; }
-.box-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+.box-bar span { display: none; }
 .box-del {
   background: none; border: 0; color: var(--muted);
-  font-size: 14px; line-height: 1; cursor: pointer; padding: 0 4px;
+  font-size: 14px; line-height: 1; cursor: pointer; padding: 0 2px;
 }
 .box-del:hover, .box-del:focus-visible { color: var(--text); }
 .box-body {
-  padding: 6px 8px 8px;
-  font-size: 13px; line-height: 1.5;
+  font-size: 14px; line-height: 1.55;
   white-space: pre-wrap;
   outline: none;
-  min-height: 2em;
+  min-height: 1.55em;
+  caret-color: var(--text);
 }
+.box-body:empty::before { content: "\2026"; color: var(--muted); }
 
 #link-btn {
   position: fixed; right: 20px; bottom: 20px;
