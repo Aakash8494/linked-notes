@@ -3,7 +3,8 @@
 Plain-text notes where any word can be linked to a movable side note.
 
 - The left panel lists your files. `+` creates one; hover a file to rename (pencil) or delete (×) it.
-- Type freely. Bullets (`-`, `*`, `$`, `^`, anything) are just text.
+- Type freely. Lines starting with `-`, `*`, `$` or `^` and a space are bullets: Enter continues the bullet, Enter on an empty bullet ends the list, Tab / Shift+Tab indent / outdent.
+- Type `[[file name]]` (in the editor or a note) to link to another file. Click it to open the file, or create it if it doesn't exist yet. Alt+click edits the link text. The panel's **Linked from** list shows which files link to the open one. Links match by name, so renaming a file doesn't rewrite `[[...]]` links to it.
 - Select a word or phrase, then press `Alt+L` or `Ctrl/Cmd+L` (or click **Link selection**).
 - `Alt+H` highlights the selection, `Alt+R` makes it red. Press again to undo. Alt is Option on Mac.
 - The canvas scrolls freely in every direction. Drag empty space (or use the middle mouse button) to pan.

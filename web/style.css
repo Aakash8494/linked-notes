@@ -43,6 +43,13 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font-family: 
 .file:hover .file-act, .file:focus-within .file-act { opacity: 1; }
 .file-act:hover, .file-act:focus-visible { color: var(--text); }
 
+#backlinks-wrap { border-top: 1px solid #1a1a1a; padding: 8px 6px 12px; max-height: 35%; overflow-y: auto; }
+.sidebar-label { color: var(--muted); padding: 0 8px 4px; }
+#backlinks { list-style: none; margin: 0; padding: 0; }
+.hint { color: #4a4a4a; padding: 4px 8px; font-size: 12px; }
+.wiki { color: #8a96ff; cursor: pointer; }
+.wiki:hover { text-decoration: underline; }
+
 #canvas {
   margin-left: 220px;
   position: relative;

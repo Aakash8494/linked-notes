@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"flag"
+	"html"
 	"io"
 	"io/fs"
 	"log"
@@ -122,13 +123,24 @@ func (s *store) collection(w http.ResponseWriter, r *http.Request) {
 
 // /api/files/{id}: GET reads, PUT writes, DELETE removes.
 func (s *store) item(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/api/files/")
+	rest := strings.TrimPrefix(r.URL.Path, "/api/files/")
+	parts := strings.SplitN(rest, "/", 2)
+	id := parts[0]
 	if !idRe.MatchString(id) {
 		http.NotFound(w, r)
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if len(parts) == 2 {
+		if parts[1] == "backlinks" && r.Method == http.MethodGet {
+			writeJSON(w, s.backlinks(id))
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
 
 	switch r.Method {
 	case http.MethodGet:
@@ -163,6 +175,54 @@ func (s *store) item(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+var tagRe = regexp.MustCompile(`<[^>]*>`)
+
+// hasLink reports whether markup contains the wiki link `needle` (already lower-cased, e.g. "[[plan]]").
+func hasLink(markup, needle string) bool {
+	text := html.UnescapeString(tagRe.ReplaceAllString(markup, ""))
+	text = strings.ToLower(strings.ReplaceAll(text, "\u200b", ""))
+	return strings.Contains(text, needle)
+}
+
+// backlinks lists the other files that contain a [[name]] link to file id.
+func (s *store) backlinks(id string) []listItem {
+	out := []listItem{}
+	name := strings.ToLower(strings.TrimSpace(s.readName(id)))
+	if name == "" {
+		return out
+	}
+	needle := "[[" + name + "]]"
+	for _, it := range s.list() {
+		if it.ID == id {
+			continue
+		}
+		b, err := os.ReadFile(s.path(it.ID))
+		if err != nil {
+			continue
+		}
+		var doc struct {
+			HTML  string `json:"html"`
+			Boxes map[string]struct {
+				HTML string `json:"html"`
+			} `json:"boxes"`
+		}
+		if json.Unmarshal(b, &doc) != nil {
+			continue
+		}
+		found := hasLink(doc.HTML, needle)
+		for _, box := range doc.Boxes {
+			if found {
+				break
+			}
+			found = hasLink(box.HTML, needle)
+		}
+		if found {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // migrate imports the single-note data.json from earlier versions as "Untitled".

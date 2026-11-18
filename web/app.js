@@ -20,6 +20,7 @@
 
   const sidebar = document.getElementById("sidebar");
   const filesEl = document.getElementById("files");
+  const backEl = document.getElementById("backlinks");
   const CUR_KEY = "linked-notes:current";
   let files = [];     // [{ id, name }]
   let current = null; // the entry of `files` that is open
@@ -78,6 +79,7 @@
     redraw();
     window.scrollTo(0, 0);
     renderFiles();
+    loadBacklinks();
     statusEl.textContent = "";
   }
 
@@ -118,9 +120,11 @@
   }
 
   async function newFile() {
-    const input = prompt("File name", "Untitled");
-    const name = (input || "").trim();
-    if (!name) return;
+    const name = (prompt("File name", "Untitled") || "").trim();
+    if (name) await createFile(name);
+  }
+
+  async function createFile(name) {
     try {
       const f = await api("/api/files", withBody("POST", { name }));
       files.push(f);
@@ -128,6 +132,46 @@
       await openFile(f.id);
     } catch (_) {
       statusEl.textContent = "Could not create file";
+    }
+  }
+
+  // Follow a [[name]] link: open the file, or offer to create it.
+  async function openWiki(name) {
+    if (!name) return;
+    const f = files.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (f) {
+      if (!current || f.id !== current.id) await openFile(f.id);
+    } else if (confirm(`No file named "${name}". Create it?`)) {
+      await createFile(name);
+    }
+  }
+
+  // Files that contain a [[link]] to the open file.
+  async function loadBacklinks() {
+    if (!current) return;
+    const id = current.id;
+    let list = [];
+    try { list = await api(`/api/files/${id}/backlinks`); } catch (_) {}
+    if (!current || current.id !== id) return;
+    backEl.replaceChildren();
+    if (!list.length) {
+      const hint = document.createElement("li");
+      hint.className = "hint";
+      hint.textContent = "Type [[" + current.name + "]] in another file to link here.";
+      backEl.appendChild(hint);
+      return;
+    }
+    for (const f of list) {
+      const li = document.createElement("li");
+      li.className = "file";
+      const b = document.createElement("button");
+      b.className = "file-name";
+      b.type = "button";
+      b.textContent = f.name;
+      b.title = f.name;
+      b.addEventListener("click", () => openFile(f.id));
+      li.appendChild(b);
+      backEl.appendChild(li);
     }
   }
 
@@ -146,6 +190,7 @@
       }
       sortFiles();
       renderFiles();
+      loadBacklinks();
     } catch (_) {
       statusEl.textContent = "Could not rename file";
     }
@@ -340,6 +385,10 @@
     canvas.querySelectorAll(".link").forEach((a) => {
       if (!a.textContent) removeBox(a.dataset.id, true);
     });
+    // a [[file link]] that was edited into something else stops being a link
+    canvas.querySelectorAll(".wiki").forEach((w) => {
+      if (!/^\[\[[^\[\]]+\]\]$/.test(w.textContent)) unwrap(w);
+    });
   }
 
   function focusBox(id) {
@@ -424,6 +473,123 @@
     }
   }
 
+  /* ---------- links between files ---------- */
+
+  const WIKI = /\[\[([^\[\]\n]+)\]\]$/;
+
+  // Typing the closing "]]" of [[name]] turns it into a clickable file link.
+  function convertWiki() {
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !sel.isCollapsed) return;
+    const node = sel.anchorNode;
+    if (!node || node.nodeType !== 3) return;
+    const host = node.parentElement.closest("#editor, .box-body");
+    if (!host || node.parentElement.closest(".wiki")) return;
+    const end = sel.anchorOffset;
+    const m = WIKI.exec(node.data.slice(0, end));
+    if (!m || !m[1].trim()) return;
+
+    const r = document.createRange();
+    r.setStart(node, end - m[0].length);
+    r.setEnd(node, end);
+    const span = document.createElement("span");
+    span.className = "wiki";
+    span.textContent = m[0];
+    r.deleteContents();
+    r.insertNode(span);
+
+    // keep the caret outside the link so typing continues as normal text
+    let next = span.nextSibling;
+    let off = 0;
+    if (!next || next.nodeType !== 3) {
+      next = document.createTextNode("\u200b");
+      span.after(next);
+      off = 1;
+    }
+    sel.collapse(next, off);
+    host.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  /* ---------- bullet lists ---------- */
+
+  const BULLET = /^[ \t]*[-*$^] +/;
+
+  function editableHost() {
+    const a = document.activeElement;
+    return a && a.closest ? a.closest("#editor, .box-body") : null;
+  }
+
+  // The logical line holding the caret: its <div>, or the loose text before the first <div>.
+  function lineAtCaret(host) {
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !sel.isCollapsed) return null;
+    const caret = sel.getRangeAt(0);
+    let el = caret.startContainer.nodeType === 1 ? caret.startContainer : caret.startContainer.parentElement;
+    while (el && el !== host && el.tagName !== "DIV") el = el.parentElement;
+    if (!el || !host.contains(el)) return null;
+    let endIdx = el.childNodes.length;
+    if (el === host) {
+      const i = Array.from(host.childNodes).findIndex((n) => n.nodeName === "DIV");
+      if (i >= 0) endIdx = i;
+    }
+    const pre = document.createRange();
+    pre.setStart(el, 0);
+    pre.setEnd(caret.startContainer, caret.startOffset);
+    const post = document.createRange();
+    post.setStart(caret.startContainer, caret.startOffset);
+    post.setEnd(el, Math.max(endIdx, 0));
+    return { block: el, pre, before: pre.toString(), after: post.toString() };
+  }
+
+  function firstText(block) {
+    const w = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (n.parentElement.closest("div") === block) return n;
+    }
+    return null;
+  }
+
+  // Enter continues a bullet line, Enter on an empty bullet ends the list, Tab / Shift+Tab indent.
+  function handleListKeys(e) {
+    if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const host = editableHost();
+    if (!host) return false;
+
+    if (e.key === "Enter" && !e.shiftKey) {
+      const ln = lineAtCaret(host);
+      if (!ln || ln.before.includes("\n")) return false;
+      const m = BULLET.exec(ln.before);
+      if (!m) return false;
+      e.preventDefault();
+      if (ln.before.slice(m[0].length).trim() === "" && ln.after.trim() === "") {
+        ln.pre.deleteContents();
+        host.dispatchEvent(new Event("input", { bubbles: true }));
+      } else {
+        document.execCommand("insertParagraph");
+        document.execCommand("insertText", false, m[0]);
+      }
+      return true;
+    }
+
+    if (e.key === "Tab") {
+      const ln = lineAtCaret(host);
+      if (!ln || !BULLET.test(ln.before + ln.after)) return false;
+      e.preventDefault();
+      if (e.shiftKey) {
+        const first = firstText(ln.block);
+        if (first) {
+          const n = first.data.startsWith("  ") ? 2 : /^[ \t]/.test(first.data) ? 1 : 0;
+          if (n) first.deleteData(0, n);
+        }
+      } else {
+        ln.block.insertBefore(document.createTextNode("  "), ln.block.firstChild);
+      }
+      host.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    }
+    return false;
+  }
+
   /* ---------- events ---------- */
 
   function pastePlain(e) {
@@ -441,6 +607,11 @@
 
   // Click a linked word (in the editor or in a note) to jump to its note. Alt+click edits the word.
   canvas.addEventListener("click", (e) => {
+    const w = e.target.closest(".wiki");
+    if (w && !e.altKey) {
+      openWiki(w.textContent.replace(/^\[\[|\]\]$/g, "").trim());
+      return;
+    }
     const a = e.target.closest(".link");
     if (!a || e.altKey) return;
     setActive(a.dataset.id);
@@ -459,9 +630,13 @@
   //   Alt+H                highlight selection
   //   Alt+R                red text
   // Any typing or formatting after a deletion hands Ctrl/Cmd+Z back to the browser.
-  document.addEventListener("input", () => { deletionIsLatest = false; });
+  document.addEventListener("input", (e) => {
+    deletionIsLatest = false;
+    if (e.inputType === "insertText" && e.data === "]") convertWiki();
+  });
 
   document.addEventListener("keydown", (e) => {
+    if (handleListKeys(e)) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyZ" && deletionIsLatest && undoStack.length) {
       e.preventDefault();
       undoDelete();
