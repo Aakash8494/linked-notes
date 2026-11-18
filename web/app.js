@@ -8,17 +8,16 @@
   const NS = "http://www.w3.org/2000/svg";
   const LS_KEY = "linked-notes";
 
-  // boxes: id -> { x, y, text }  (x/y relative to the canvas)
+  // boxes: id -> { x, y, html }  (x/y relative to the canvas)
   let boxes = {};
   let saveTimer = null;
 
   const uid = () => "n" + Math.random().toString(36).slice(2, 9);
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const boxEl = (id) => boxesEl.querySelector(`.box[data-id="${id}"]`);
+  const anchor = (id) => canvas.querySelector(`.link[data-id="${id}"]`);
 
   /* ---------- persistence ---------- */
-
-  function snapshot() {
-    return { html: editor.innerHTML, boxes };
-  }
 
   function scheduleSave() {
     clearTimeout(saveTimer);
@@ -27,7 +26,7 @@
   }
 
   async function save() {
-    const data = JSON.stringify(snapshot());
+    const data = JSON.stringify({ html: editor.innerHTML, boxes });
     try { localStorage.setItem(LS_KEY, data); } catch (_) {}
     try {
       const res = await fetch("/api/note", {
@@ -55,9 +54,8 @@
     editor.innerHTML = data.html || "";
     boxes = data.boxes || {};
     for (const id of Object.keys(boxes)) renderBox(id);
-    // drop boxes whose anchor is gone, and anchors whose box is gone
-    for (const id of Object.keys(boxes)) if (!anchor(id)) removeBox(id, true);
-    editor.querySelectorAll(".link").forEach((a) => {
+    for (const id of Object.keys(boxes)) if (boxes[id] && !anchor(id)) removeBox(id, true);
+    canvas.querySelectorAll(".link").forEach((a) => {
       if (!boxes[a.dataset.id]) unwrap(a);
     });
     redraw();
@@ -65,31 +63,31 @@
 
   /* ---------- anchors ---------- */
 
-  const anchor = (id) => editor.querySelector(`.link[data-id="${id}"]`);
-
   function unwrap(el) {
     const parent = el.parentNode;
+    if (!parent) return;
     while (el.firstChild) parent.insertBefore(el.firstChild, el);
     parent.removeChild(el);
     parent.normalize();
   }
 
-  function selectionRange() {
+  // The editable area (main editor or a note body) that holds the selection.
+  function selectionHost() {
     const sel = window.getSelection();
     if (!sel.rangeCount || sel.isCollapsed) return null;
     const r = sel.getRangeAt(0);
-    if (!editor.contains(r.commonAncestorContainer)) return null;
-    if (!r.toString().trim()) return null;
-    return r;
+    const node = r.commonAncestorContainer;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el) return null;
+    const host = el.closest("#editor, .box-body");
+    if (!host || !r.toString().trim()) return null;
+    return { range: r, host, el };
   }
 
   function createLink() {
-    const range = selectionRange();
-    if (!range) return;
-    // linking inside an existing link would nest anchors
-    const node = range.commonAncestorContainer;
-    const host = node.nodeType === 1 ? node : node.parentElement;
-    if (host.closest(".link")) return;
+    const s = selectionHost();
+    if (!s || s.el.closest(".link")) return; // no nesting of one link in another
+    const { range } = s;
 
     const id = uid();
     const span = document.createElement("span");
@@ -101,12 +99,16 @@
 
     const c = canvas.getBoundingClientRect();
     const r = span.getBoundingClientRect();
-    const editorRight = editor.getBoundingClientRect().right - c.left;
+    const parentBox = span.closest(".box");
+    const baseRight = parentBox
+      ? parentBox.getBoundingClientRect().right - c.left
+      : editor.getBoundingClientRect().right - c.left;
     boxes[id] = {
-      x: Math.max(editorRight + 80, r.right - c.left + 40),
-      y: r.bottom - c.top + 40,
-      text: "",
+      x: Math.max(baseRight + (parentBox ? 60 : 80), r.right - c.left + 40),
+      y: r.bottom - c.top + 30,
+      html: "",
     };
+    if (parentBox) boxes[parentBox.dataset.id].html = s.host.innerHTML;
     renderBox(id);
     redraw();
     focusBox(id);
@@ -138,14 +140,15 @@
     body.className = "box-body";
     body.contentEditable = "true";
     body.spellcheck = false;
-    body.textContent = b.text || "";
+    // older saves stored plain text in `text`
+    body.innerHTML = b.html != null ? b.html : esc(b.text || "");
 
     el.append(bar, body);
     boxesEl.appendChild(el);
-    updateLabel(id);
 
     body.addEventListener("input", () => {
-      boxes[id].text = body.innerText;
+      cleanEmpty();
+      if (boxes[id]) boxes[id].html = body.innerHTML;
       redraw();
       scheduleSave();
     });
@@ -155,30 +158,40 @@
     bar.addEventListener("pointerdown", (e) => startDrag(e, id, el, bar));
   }
 
-  function updateLabel(id) {
-    const a = anchor(id);
-    const label = boxesEl.querySelector(`.box[data-id="${id}"] .box-bar span`);
-    if (label) label.textContent = a ? a.textContent : "";
-  }
-
+  // Removing a note also removes every note linked from inside it.
   function removeBox(id, silent) {
-    const el = boxesEl.querySelector(`.box[data-id="${id}"]`);
+    const el = boxEl(id);
+    if (el) el.querySelectorAll(".link").forEach((a) => removeBox(a.dataset.id, true));
     if (el) el.remove();
     const a = anchor(id);
-    if (a) unwrap(a);
+    if (a) {
+      const host = a.closest("#editor, .box-body");
+      unwrap(a);
+      const owner = host && host.closest(".box");
+      if (owner && boxes[owner.dataset.id]) boxes[owner.dataset.id].html = host.innerHTML;
+    }
     delete boxes[id];
-    redraw();
-    if (!silent) scheduleSave();
+    if (!silent) {
+      redraw();
+      scheduleSave();
+    }
+  }
+
+  // A link whose text was fully deleted leaves an empty span: drop it and its note.
+  function cleanEmpty() {
+    canvas.querySelectorAll(".link").forEach((a) => {
+      if (!a.textContent) removeBox(a.dataset.id, true);
+    });
   }
 
   function focusBox(id) {
-    const body = boxesEl.querySelector(`.box[data-id="${id}"] .box-body`);
+    const body = boxEl(id) && boxEl(id).querySelector(".box-body");
     if (body) body.focus();
   }
 
   function setActive(id) {
-    document.querySelectorAll(".box.active, .link.active").forEach((n) => n.classList.remove("active"));
-    const b = boxesEl.querySelector(`.box[data-id="${id}"]`);
+    canvas.querySelectorAll(".box.active, .link.active").forEach((n) => n.classList.remove("active"));
+    const b = boxEl(id);
     const a = anchor(id);
     if (b) b.classList.add("active");
     if (a) a.classList.add("active");
@@ -217,20 +230,20 @@
     const c = canvas.getBoundingClientRect();
     for (const id of Object.keys(boxes)) {
       const a = anchor(id);
-      const el = boxesEl.querySelector(`.box[data-id="${id}"]`);
+      const el = boxEl(id);
       if (!a || !el) continue;
-      updateLabel(id);
+      const label = el.querySelector(".box-bar span");
+      if (label.textContent !== a.textContent) label.textContent = a.textContent;
 
       const rects = a.getClientRects();
       if (!rects.length) continue;
       const last = rects[rects.length - 1];
       const ax = last.right - c.left - 1;
       const bx = boxes[id].x;
-      const by = boxes[id].y + 11; // middle of the drag bar
+      const by = boxes[id].y + 10; // middle of the drag bar
       const goingUp = by < last.top - c.top;
       const ay = (goingUp ? last.top : last.bottom) - c.top;
-      const boxRight = boxes[id].x + el.offsetWidth;
-      const targetX = ax <= bx ? bx : boxRight;
+      const targetX = ax <= bx ? bx : bx + el.offsetWidth;
 
       const path = document.createElementNS(NS, "path");
       path.setAttribute("d", `M ${ax} ${ay} V ${by} H ${targetX}`);
@@ -238,7 +251,7 @@
     }
   }
 
-  /* ---------- editing helpers ---------- */
+  /* ---------- events ---------- */
 
   function pastePlain(e) {
     e.preventDefault();
@@ -246,29 +259,24 @@
     document.execCommand("insertText", false, text);
   }
 
-  /* ---------- events ---------- */
-
   editor.addEventListener("paste", pastePlain);
   editor.addEventListener("input", () => {
-    // a link whose text was fully deleted leaves an empty span: remove it and its box
-    editor.querySelectorAll(".link").forEach((a) => {
-      if (!a.textContent) removeBox(a.dataset.id, true);
-    });
+    cleanEmpty();
     redraw();
     scheduleSave();
   });
 
-  editor.addEventListener("click", (e) => {
+  // Click a linked word (in the editor or in a note) to jump to its note. Alt+click edits the word.
+  canvas.addEventListener("click", (e) => {
     const a = e.target.closest(".link");
-    if (!a) return;
-    // click on a linked word jumps to its note; hold Alt to edit the word instead
-    if (e.altKey) return;
+    if (!a || e.altKey) return;
     setActive(a.dataset.id);
     focusBox(a.dataset.id);
   });
 
   document.addEventListener("selectionchange", () => {
-    linkBtn.hidden = !selectionRange();
+    const s = selectionHost();
+    linkBtn.hidden = !s || !!s.el.closest(".link");
   });
   linkBtn.addEventListener("mousedown", (e) => e.preventDefault());
   linkBtn.addEventListener("click", createLink);

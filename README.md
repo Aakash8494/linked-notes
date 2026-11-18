@@ -5,8 +5,9 @@ Plain-text notes where any word can be linked to a movable side note.
 - Type freely. Bullets (`-`, `*`, `$`, `^`, anything) are just text.
 - Select a word or phrase, then press `Ctrl/Cmd+L` (or click **Link selection**).
 - The word is underlined and joined by a line to a new note box.
-- Drag a note by its top bar. Delete it with `×` (the link is removed too).
-- Click a linked word to jump to its note. `Alt`+click to edit the word itself.
+- Notes are editable too: select text inside a note and link it to another note. Links can go as deep as you like.
+- Drag a note by its top bar. Delete it with `×` (the link is removed too, along with any notes linked from inside it).
+- Click a linked word, in the editor or in a note, to jump to its note. `Alt`+click to edit the word itself.
 
 ## Run
 
