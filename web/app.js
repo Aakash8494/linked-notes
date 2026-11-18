@@ -22,8 +22,9 @@
   const filesEl = document.getElementById("files");
   const backEl = document.getElementById("backlinks");
   const CUR_KEY = "linked-notes:current";
-  let files = [];     // [{ id, name }]
+  let files = [];     // flat, in display order: { id, name, parent, collapsed }
   let current = null; // the entry of `files` that is open
+  let dragId = null;  // file being dragged in the sidebar
 
   const api = async (url, opts) => {
     const res = await fetch(url, opts);
@@ -35,7 +36,18 @@
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const sortFiles = () => files.sort((a, b) => a.name.localeCompare(b.name));
+
+  const byId = (id) => files.find((f) => f.id === id);
+  const childrenOf = (pid) => files.filter((f) => f.parent === pid);
+  // true if `id` is `ancestorId` itself or nested anywhere under it
+  function isInside(id, ancestorId) {
+    let cur = byId(id);
+    for (let n = 0; cur && n <= files.length; n++) {
+      if (cur.id === ancestorId) return true;
+      cur = byId(cur.parent);
+    }
+    return false;
+  }
 
   function scheduleSave() {
     clearTimeout(saveTimer);
@@ -54,6 +66,15 @@
     }
   }
 
+  // Persist the sidebar's order, nesting and collapsed state.
+  async function saveTree() {
+    try {
+      await api("/api/tree", withBody("PUT", files.map((f) => ({ id: f.id, parent: f.parent, collapsed: !!f.collapsed }))));
+    } catch (_) {
+      statusEl.textContent = "Could not save file order";
+    }
+  }
+
   async function openFile(id) {
     if (current) await save();
     let data;
@@ -63,8 +84,18 @@
       statusEl.textContent = "Could not open file";
       return;
     }
-    current = files.find((f) => f.id === id) || { id, name: data.name || "Untitled" };
+    current = byId(id) || { id, name: data.name || "Untitled", parent: "", collapsed: false };
     try { localStorage.setItem(CUR_KEY, id); } catch (_) {}
+
+    // make sure the open file is visible in the tree
+    let expanded = false;
+    for (let p = byId(current.parent), n = 0; p && n <= files.length; p = byId(p.parent), n++) {
+      if (p.collapsed) {
+        p.collapsed = false;
+        expanded = true;
+      }
+    }
+    if (expanded) saveTree();
 
     undoStack.length = 0;
     deletionIsLatest = false;
@@ -82,52 +113,162 @@
     statusEl.textContent = "";
   }
 
+  /* ----- sidebar tree ----- */
+
+  function btn(cls, text, title, onClick) {
+    const b = document.createElement("button");
+    b.className = cls;
+    b.type = "button";
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    b.textContent = text;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onClick();
+    });
+    return b;
+  }
+
   function renderFiles() {
     filesEl.replaceChildren();
-    for (const f of files) {
-      const li = document.createElement("li");
-      li.className = "file" + (current && f.id === current.id ? " active" : "");
-
-      const name = document.createElement("button");
-      name.className = "file-name";
-      name.type = "button";
-      name.textContent = f.name;
-      name.title = f.name;
-      name.addEventListener("click", () => {
-        if (!current || f.id !== current.id) openFile(f.id);
-      });
-
-      const ren = document.createElement("button");
-      ren.className = "file-act";
-      ren.type = "button";
-      ren.title = "Rename";
-      ren.setAttribute("aria-label", "Rename " + f.name);
-      ren.textContent = "\u270E";
-      ren.addEventListener("click", () => renameFile(f));
-
-      const del = document.createElement("button");
-      del.className = "file-act";
-      del.type = "button";
-      del.title = "Delete file";
-      del.setAttribute("aria-label", "Delete " + f.name);
-      del.textContent = "\u00D7";
-      del.addEventListener("click", () => deleteFile(f));
-
-      li.append(name, ren, del);
-      filesEl.appendChild(li);
-    }
+    const walk = (pid, depth) => {
+      if (depth > 40) return;
+      for (const f of childrenOf(pid)) {
+        filesEl.appendChild(fileItem(f, depth));
+        if (!f.collapsed) walk(f.id, depth + 1);
+      }
+    };
+    walk("", 0);
   }
+
+  const DROP_CLASSES = ["drop-before", "drop-after", "drop-inside"];
+
+  // before / inside / after, from where the pointer is over the row
+  function dropZone(e, li) {
+    const r = li.getBoundingClientRect();
+    const y = (e.clientY - r.top) / r.height;
+    return y < 0.28 ? "before" : y > 0.72 ? "after" : "inside";
+  }
+
+  function fileItem(f, depth) {
+    const li = document.createElement("li");
+    li.className = "file" + (current && f.id === current.id ? " active" : "");
+    li.style.paddingLeft = depth * 14 + "px";
+    li.draggable = true;
+
+    if (childrenOf(f.id).length) {
+      li.appendChild(btn("file-caret", f.collapsed ? "\u25B8" : "\u25BE", f.collapsed ? "Expand" : "Collapse", () => {
+        f.collapsed = !f.collapsed;
+        renderFiles();
+        saveTree();
+      }));
+    } else {
+      const spacer = document.createElement("span");
+      spacer.className = "file-caret";
+      li.appendChild(spacer);
+    }
+
+    const name = document.createElement("button");
+    name.className = "file-name";
+    name.type = "button";
+    name.textContent = f.name;
+    name.title = f.name;
+    name.addEventListener("click", () => {
+      if (!current || f.id !== current.id) openFile(f.id);
+    });
+
+    li.append(
+      name,
+      btn("file-act", "+", "New file inside " + f.name, () => addChild(f)),
+      btn("file-act", "\u270E", "Rename " + f.name, () => renameFile(f)),
+      btn("file-act", "\u00D7", "Delete " + f.name, () => deleteFile(f))
+    );
+
+    li.addEventListener("dragstart", (e) => {
+      dragId = f.id;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", f.id);
+      li.classList.add("dragging");
+    });
+    li.addEventListener("dragend", () => {
+      dragId = null;
+      filesEl.querySelectorAll(".dragging, .drop-before, .drop-after, .drop-inside").forEach((n) =>
+        n.classList.remove("dragging", ...DROP_CLASSES)
+      );
+    });
+    li.addEventListener("dragover", (e) => {
+      if (!dragId || isInside(f.id, dragId)) return;
+      e.preventDefault();
+      li.classList.remove(...DROP_CLASSES);
+      li.classList.add("drop-" + dropZone(e, li));
+    });
+    li.addEventListener("dragleave", () => li.classList.remove(...DROP_CLASSES));
+    li.addEventListener("drop", (e) => {
+      if (!dragId || isInside(f.id, dragId)) return;
+      e.preventDefault();
+      const id = dragId;
+      dragId = null;
+      moveFile(id, f.id, dropZone(e, li));
+    });
+    return li;
+  }
+
+  // Drop on the empty area of the panel to move a file to the end of the top level.
+  filesEl.addEventListener("dragover", (e) => {
+    if (dragId && e.target === filesEl) e.preventDefault();
+  });
+  filesEl.addEventListener("drop", (e) => {
+    if (!dragId || e.target !== filesEl) return;
+    e.preventDefault();
+    const moving = byId(dragId);
+    dragId = null;
+    if (!moving) return;
+    files = files.filter((f) => f !== moving);
+    moving.parent = "";
+    files.push(moving);
+    renderFiles();
+    saveTree();
+  });
+
+  async function moveFile(id, targetId, zone) {
+    const moving = byId(id);
+    const target = byId(targetId);
+    if (!moving || !target || isInside(targetId, id)) return;
+    files = files.filter((f) => f !== moving);
+    if (zone === "inside") {
+      moving.parent = target.id;
+      target.collapsed = false;
+      files.push(moving); // last child
+    } else {
+      moving.parent = target.parent;
+      files.splice(files.indexOf(target) + (zone === "after" ? 1 : 0), 0, moving);
+    }
+    renderFiles();
+    await saveTree();
+  }
+
+  /* ----- file actions ----- */
 
   async function newFile() {
     const name = (prompt("File name", "Untitled") || "").trim();
     if (name) await createFile(name);
   }
 
-  async function createFile(name) {
+  async function addChild(f) {
+    const name = (prompt(`New file inside "${f.name}"`, "Untitled") || "").trim();
+    if (name) await createFile(name, f.id);
+  }
+
+  async function createFile(name, parent = "") {
     try {
-      const f = await api("/api/files", withBody("POST", { name }));
+      const f = await api("/api/files", withBody("POST", { name, parent }));
+      f.parent = f.parent || "";
       files.push(f);
-      sortFiles();
+      const p = byId(f.parent);
+      if (p && p.collapsed) {
+        p.collapsed = false;
+        await saveTree();
+      }
       await openFile(f.id);
     } catch (_) {
       statusEl.textContent = "Could not create file";
@@ -187,7 +328,6 @@
         await api(`/api/files/${f.id}`, withBody("PUT", data));
         f.name = name;
       }
-      sortFiles();
       renderFiles();
       loadBacklinks();
     } catch (_) {
@@ -196,18 +336,21 @@
   }
 
   async function deleteFile(f) {
-    if (!confirm(`Delete "${f.name}"? This cannot be undone.`)) return;
+    const kids = childrenOf(f.id);
+    const msg = `Delete "${f.name}"?` + (kids.length ? " Files inside it move up one level." : "") + " This cannot be undone.";
+    if (!confirm(msg)) return;
     try {
       await api(`/api/files/${f.id}`, { method: "DELETE" });
     } catch (_) {
       statusEl.textContent = "Could not delete file";
       return;
     }
+    kids.forEach((k) => { k.parent = f.parent; });
     files = files.filter((x) => x.id !== f.id);
     if (current && current.id === f.id) {
       clearTimeout(saveTimer);
       current = null;
-      if (!files.length) files.push(await api("/api/files", withBody("POST", { name: "Untitled" })));
+      if (!files.length) files.push(await api("/api/files", withBody("POST", { name: "Untitled", parent: "" })));
       await openFile(files[0].id);
     } else {
       renderFiles();
@@ -217,12 +360,12 @@
   async function init() {
     try {
       files = await api("/api/files");
-      if (!files.length) files.push(await api("/api/files", withBody("POST", { name: "Untitled" })));
+      if (!files.length) files.push(await api("/api/files", withBody("POST", { name: "Untitled", parent: "" })));
     } catch (_) {
       statusEl.textContent = "Server not reachable";
       return;
     }
-    sortFiles();
+    files.forEach((f) => { f.parent = f.parent || ""; });
     let id = null;
     try { id = localStorage.getItem(CUR_KEY); } catch (_) {}
     if (!files.some((f) => f.id === id)) id = files[0].id;
@@ -600,11 +743,52 @@
 
   /* ---------- events ---------- */
 
+  // Paste: an image on the clipboard (e.g. a Greenshot capture) is uploaded and inserted
+  // at the caret; anything else is pasted as plain text.
   function pastePlain(e) {
+    const cd = e.clipboardData || window.clipboardData;
+    const item = Array.from(cd.items || []).find((i) => i.kind === "file" && i.type.startsWith("image/"));
     e.preventDefault();
-    const text = (e.clipboardData || window.clipboardData).getData("text/plain");
-    document.execCommand("insertText", false, text);
+    if (item && !cd.getData("text/plain")) {
+      pasteImage(item.getAsFile());
+      return;
+    }
+    document.execCommand("insertText", false, cd.getData("text/plain"));
   }
+
+  async function pasteImage(blob) {
+    if (!blob) return;
+    const sel = window.getSelection();
+    const range = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    if (!range) return;
+    const n = range.commonAncestorContainer;
+    const host = (n.nodeType === 1 ? n : n.parentElement).closest("#editor, .box-body");
+    if (!host) return;
+
+    statusEl.textContent = "Uploading image...";
+    try {
+      const res = await fetch("/api/images", {
+        method: "POST",
+        headers: { "Content-Type": blob.type },
+        body: blob,
+      });
+      if (!res.ok) throw new Error(res.statusText);
+      const { url } = await res.json();
+      host.focus();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand("insertHTML", false, `<img src="${url}" alt="">`);
+      statusEl.textContent = "";
+    } catch (_) {
+      statusEl.textContent = "Image upload failed";
+    }
+  }
+
+  // Images change the layout once they load: keep connector lines in step.
+  canvas.addEventListener("load", () => redraw(), true);
+  canvas.addEventListener("dblclick", (e) => {
+    if (e.target.tagName === "IMG") window.open(e.target.src, "_blank", "noopener");
+  });
 
   editor.addEventListener("paste", pastePlain);
   editor.addEventListener("input", () => {

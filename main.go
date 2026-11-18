@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -23,19 +24,37 @@ import (
 //go:embed web
 var webFS embed.FS
 
-var idRe = regexp.MustCompile(`^[a-f0-9]{8}$`)
+var (
+	idRe      = regexp.MustCompile(`^[a-f0-9]{8}$`)
+	imgNameRe = regexp.MustCompile(`^[a-f0-9]{64}\.(png|jpg|gif|webp)$`)
+	tagRe     = regexp.MustCompile(`<[^>]*>`)
+)
+
+const maxImageBytes = 20 << 20
 
 type store struct {
 	dir string
 	mu  sync.Mutex
 }
 
+// listItem is one file in the sidebar tree. The slice order of a list is the
+// display order; Parent ("" for top level) gives the nesting.
 type listItem struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Parent    string `json:"parent"`
+	Collapsed bool   `json:"collapsed"`
 }
 
-func (s *store) path(id string) string { return filepath.Join(s.dir, id+".json") }
+type indexEntry struct {
+	ID        string `json:"id"`
+	Parent    string `json:"parent"`
+	Collapsed bool   `json:"collapsed"`
+}
+
+func (s *store) path(id string) string     { return filepath.Join(s.dir, id+".json") }
+func (s *store) indexPath() string         { return filepath.Join(s.dir, "index.json") }
+func (s *store) imagePath(n string) string { return filepath.Join(s.dir, "images", n) }
 
 func writeAtomic(path string, b []byte) error {
 	tmp := path + ".tmp"
@@ -71,8 +90,55 @@ func (s *store) readName(id string) string {
 	return meta.Name
 }
 
+func (s *store) loadIndex() []indexEntry {
+	b, err := os.ReadFile(s.indexPath())
+	if err != nil {
+		return nil
+	}
+	var idx []indexEntry
+	json.Unmarshal(b, &idx)
+	return idx
+}
+
+func (s *store) saveIndex(items []listItem) error {
+	idx := make([]indexEntry, 0, len(items))
+	for _, it := range items {
+		idx = append(idx, indexEntry{ID: it.ID, Parent: it.Parent, Collapsed: it.Collapsed})
+	}
+	b, _ := json.Marshal(idx)
+	return writeAtomic(s.indexPath(), b)
+}
+
+// fixParents drops parents that do not exist and breaks cycles, so every item
+// can reach the top level.
+func fixParents(items []listItem) {
+	parent := map[string]string{}
+	for _, it := range items {
+		parent[it.ID] = it.Parent
+	}
+	for i := range items {
+		id, p := items[i].ID, items[i].Parent
+		if _, ok := parent[p]; !ok || p == id {
+			items[i].Parent = ""
+			parent[id] = ""
+			continue
+		}
+		cur := p
+		for steps := 0; cur != "" && steps <= len(items); steps++ {
+			cur = parent[cur]
+		}
+		if cur != "" {
+			items[i].Parent = ""
+			parent[id] = ""
+		}
+	}
+}
+
+// list returns every file in display order. Files missing from the index (new,
+// or from an older version) are appended at the top level, sorted by name.
 func (s *store) list() []listItem {
-	items := []listItem{}
+	names := map[string]string{}
+	var ids []string
 	entries, _ := os.ReadDir(s.dir)
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
@@ -82,11 +148,29 @@ func (s *store) list() []listItem {
 		if !idRe.MatchString(id) {
 			continue
 		}
-		items = append(items, listItem{ID: id, Name: s.readName(id)})
+		names[id] = s.readName(id)
+		ids = append(ids, id)
 	}
-	sort.Slice(items, func(i, j int) bool {
-		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	sort.Slice(ids, func(i, j int) bool {
+		return strings.ToLower(names[ids[i]]) < strings.ToLower(names[ids[j]])
 	})
+
+	items := []listItem{}
+	seen := map[string]bool{}
+	for _, e := range s.loadIndex() {
+		name, ok := names[e.ID]
+		if !ok || seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		items = append(items, listItem{ID: e.ID, Name: name, Parent: e.Parent, Collapsed: e.Collapsed})
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			items = append(items, listItem{ID: id, Name: names[id]})
+		}
+	}
+	fixParents(items)
 	return items
 }
 
@@ -119,7 +203,7 @@ func (s *store) snapshot(id string, force bool) {
 	}
 }
 
-// /api/files: GET lists files, POST creates one.
+// /api/files: GET lists files, POST creates one (optionally nested under "parent").
 func (s *store) collection(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -129,7 +213,8 @@ func (s *store) collection(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.list())
 	case http.MethodPost:
 		var in struct {
-			Name string `json:"name"`
+			Name   string `json:"name"`
+			Parent string `json:"parent"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -145,13 +230,71 @@ func (s *store) collection(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, listItem{ID: id, Name: name})
+		items := s.list() // the new file is last
+		created := listItem{ID: id, Name: name}
+		for i := range items {
+			if items[i].ID == id {
+				items[i].Parent = in.Parent
+			}
+		}
+		fixParents(items)
+		s.saveIndex(items)
+		for _, it := range items {
+			if it.ID == id {
+				created = it
+			}
+		}
+		writeJSON(w, created)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
-// /api/files/{id}: GET reads, PUT writes, DELETE removes.
+// /api/tree: PUT replaces the order, nesting and collapsed state of the sidebar.
+func (s *store) tree(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in []indexEntry
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cur := s.list()
+	known := map[string]listItem{}
+	for _, it := range cur {
+		known[it.ID] = it
+	}
+	items := []listItem{}
+	seen := map[string]bool{}
+	for _, e := range in {
+		it, ok := known[e.ID]
+		if !ok || seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		it.Parent = e.Parent
+		it.Collapsed = e.Collapsed
+		items = append(items, it)
+	}
+	for _, it := range cur { // never drop a file the client did not mention
+		if !seen[it.ID] {
+			items = append(items, it)
+		}
+	}
+	fixParents(items)
+	if err := s.saveIndex(items); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, items)
+}
+
+// /api/files/{id}: GET reads, PUT writes, DELETE removes. /api/files/{id}/backlinks lists linking files.
 func (s *store) item(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/files/")
 	parts := strings.SplitN(rest, "/", 2)
@@ -201,6 +344,25 @@ func (s *store) item(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
 		s.snapshot(id, true)
+		// files nested under the deleted one move up a level
+		items := s.list()
+		parent := ""
+		for _, it := range items {
+			if it.ID == id {
+				parent = it.Parent
+			}
+		}
+		kept := make([]listItem, 0, len(items))
+		for _, it := range items {
+			if it.ID == id {
+				continue
+			}
+			if it.Parent == id {
+				it.Parent = parent
+			}
+			kept = append(kept, it)
+		}
+		s.saveIndex(kept)
 		if err := os.Remove(s.path(id)); err != nil && !os.IsNotExist(err) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -210,8 +372,6 @@ func (s *store) item(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
-
-var tagRe = regexp.MustCompile(`<[^>]*>`)
 
 // hasLink reports whether markup contains the wiki link `needle` (already lower-cased, e.g. "[[plan]]").
 func hasLink(markup, needle string) bool {
@@ -259,6 +419,54 @@ func (s *store) backlinks(id string) []listItem {
 	return out
 }
 
+// /api/images: POST stores a pasted image (content-addressed, so repeats are free)
+// and returns its URL.
+func (s *store) uploadImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxImageBytes+1))
+	if err != nil || len(b) == 0 || len(b) > maxImageBytes {
+		http.Error(w, "bad image", http.StatusBadRequest)
+		return
+	}
+	ext := ""
+	switch http.DetectContentType(b) {
+	case "image/png":
+		ext = "png"
+	case "image/jpeg":
+		ext = "jpg"
+	case "image/gif":
+		ext = "gif"
+	case "image/webp":
+		ext = "webp"
+	default:
+		http.Error(w, "unsupported image type", http.StatusUnsupportedMediaType)
+		return
+	}
+	sum := sha256.Sum256(b)
+	name := hex.EncodeToString(sum[:]) + "." + ext
+	if _, err := os.Stat(s.imagePath(name)); os.IsNotExist(err) {
+		if err := writeAtomic(s.imagePath(name), b); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	writeJSON(w, map[string]string{"url": "/images/" + name})
+}
+
+func (s *store) serveImage(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/images/")
+	if !imgNameRe.MatchString(name) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeFile(w, r, s.imagePath(name))
+}
+
 // migrate imports the single-note data.json from earlier versions as "Untitled".
 func (s *store) migrate(legacy string) {
 	if len(s.list()) > 0 {
@@ -284,7 +492,7 @@ func main() {
 	dir := flag.String("data", "notes", "directory for note files")
 	flag.Parse()
 
-	if err := os.MkdirAll(*dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(*dir, "images"), 0o755); err != nil {
 		log.Fatal(err)
 	}
 	s := &store{dir: *dir}
@@ -293,6 +501,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/files", s.collection)
 	mux.HandleFunc("/api/files/", s.item)
+	mux.HandleFunc("/api/tree", s.tree)
+	mux.HandleFunc("/api/images", s.uploadImage)
+	mux.HandleFunc("/images/", s.serveImage)
 
 	sub, err := fs.Sub(webFS, "web")
 	if err != nil {

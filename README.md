@@ -2,7 +2,8 @@
 
 Plain-text notes where any word can be linked to a movable side note.
 
-- The left panel lists your files. `+` creates one; hover a file to rename (pencil) or delete (×) it.
+- The left panel is a tree. `+` at the top creates a file; hover a file for `+` (new file inside it), the pencil (rename) and × (delete; files inside move up a level). Drag a file to reorder it: drop on the top or bottom edge of another file to place it before or after, or on the middle to nest it inside. Drop on the empty area to move it to the end of the top level. The arrow collapses a branch.
+- Paste an image (for example a Greenshot clipboard capture) with Ctrl/Cmd+V in the editor or a note. It is uploaded to `notes/images/` and shown inline. Double-click it to open full size.
 - Type freely. Lines starting with `-`, `*`, `$` or `^` and a space are bullets: Enter continues the bullet, Enter on an empty bullet ends the list, Tab / Shift+Tab indent / outdent.
 - Type `[[file name]]` (in the editor or a note) to link to another file. Click it to open the file, or create it if it doesn't exist yet. Alt+click edits the link text. The panel's **Linked from** list shows which files link to the open one. Links match by name, so renaming a file doesn't rewrite `[[...]]` links to it.
 - Select a word or phrase, then press `Alt+L` or `Ctrl/Cmd+L` (or click **Link selection**).
@@ -29,7 +30,7 @@ Before a save overwrites a file, the previous version is copied to `notes/.histo
 ## Layout
 
 ```
-main.go        server: static files + /api/files (list, create, read, write, delete)
+main.go        server: static files, /api/files (list, create, read, write, delete), /api/tree (order and nesting), /api/images (+ /images/)
 web/index.html page
 web/style.css  styles
 web/app.js     editor, links, drag, connector lines
