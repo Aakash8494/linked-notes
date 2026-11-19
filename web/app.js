@@ -106,13 +106,16 @@
     canvas.querySelectorAll(".link").forEach((a) => {
       if (!boxes[a.dataset.id]) unwrap(a);
     });
-    const legacy = Object.keys(boxes).filter((bid) => boxes[bid].col === undefined);
-    layout();
-    if (legacy.length) {
-      snapToLines(legacy);
-      scheduleSave();
+    // saves from before notes followed their text used absolute positions: re-align them once
+    let realigned = false;
+    for (const bid of Object.keys(boxes)) {
+      if (boxes[bid].off === undefined) {
+        boxes[bid].off = 0;
+        realigned = true;
+      }
     }
     redraw();
+    if (realigned) scheduleSave();
     window.scrollTo(0, 0);
     renderFiles();
     loadBacklinks();
@@ -417,15 +420,10 @@
     range.insertNode(span);
     window.getSelection().removeAllRanges();
 
-    const c = canvas.getBoundingClientRect();
-    const rects = span.getClientRects();
-    const last = rects[rects.length - 1] || span.getBoundingClientRect();
     const parentBox = span.closest(".box");
-    boxes[id] = { col: 1, y: Math.max(0, last.top - c.top), html: "" };
+    boxes[id] = { col: 1, off: 0, html: "" };
     if (parentBox) boxes[parentBox.dataset.id].html = s.host.innerHTML;
     renderBox(id);
-    layout();
-    placeFree(id);
     redraw();
     focusBox(id);
     scheduleSave();
@@ -438,6 +436,10 @@
     const el = document.createElement("div");
     el.className = "box";
     el.dataset.id = id;
+    el.addEventListener("mouseenter", () => setHot(id, true));
+    el.addEventListener("focusin", () => setHot(id, true));
+    el.addEventListener("mouseleave", () => { if (!el.matches(":focus-within")) setHot(id, false); });
+    el.addEventListener("focusout", () => { if (!el.matches(":hover")) setHot(id, false); });
     el.style.top = (b.y || 0) + "px";
 
     const bar = document.createElement("div");
@@ -560,12 +562,13 @@
     e.preventDefault();
     bar.setPointerCapture(e.pointerId);
     const startY = e.clientY;
-    const oy = boxes[id].y;
+    const startOff = boxes[id].off || 0;
     setActive(id);
 
     const move = (ev) => {
-      boxes[id].y = Math.max(0, oy + ev.clientY - startY); // vertical only: the column is fixed
-      el.style.top = boxes[id].y + "px";
+      // vertical only (the column is fixed), and never up over the note above
+      const minOff = (boxes[id].floor || 0) - (boxes[id].ideal || 0);
+      boxes[id].off = Math.max(startOff + ev.clientY - startY, minOff);
       redraw();
     };
     const up = () => {
@@ -600,8 +603,17 @@
     return parentBox ? depthOf(parentBox.dataset.id, seen) + 1 : 1;
   }
 
+  const STACK_GAP = 8; // minimum space between two notes in a column
+
+  // Where every note goes, recomputed on every change. A note's "ideal" spot is the top of the
+  // line where its linked text starts; its saved `off` is how far you dragged it from there.
+  // Within a column notes keep the order of their words and are pushed down so they never
+  // overlap. Columns are settled left to right, because a note's word may sit inside a note
+  // of the previous column.
   function layout() {
     editor.style.width = 2 * COL + "px";
+    const c = canvas.getBoundingClientRect();
+    const byCol = {};
     for (const id of Object.keys(boxes)) {
       const el = boxEl(id);
       if (!el) continue;
@@ -609,43 +621,33 @@
       b.col = anchor(id) ? depthOf(id) : b.col || 1; // a note without a link keeps its column
       el.style.width = COL + "px";
       el.style.left = colLeft(b.col) + "px";
-      el.style.top = (b.y || 0) + "px";
+      (byCol[b.col] = byCol[b.col] || []).push(id);
     }
-  }
-
-  // Move a new note down until it does not sit on top of another note in its column.
-  function placeFree(id) {
-    const b = boxes[id];
-    const el = boxEl(id);
-    if (!el) return;
-    const h = el.offsetHeight;
-    for (let moved = true, guard = 0; moved && guard < 100; guard++) {
-      moved = false;
-      for (const oid of Object.keys(boxes)) {
-        const ob = boxes[oid];
-        const oel = boxEl(oid);
-        if (oid === id || !oel || ob.col !== b.col) continue;
-        const bottom = ob.y + oel.offsetHeight;
-        if (b.y < bottom + 8 && b.y + h > ob.y - 8) {
-          b.y = bottom + 8;
-          moved = true;
+    for (const col of Object.keys(byCol).map(Number).sort((x, y) => x - y)) {
+      const ids = byCol[col];
+      for (const id of ids) {
+        const b = boxes[id];
+        const a = anchor(id);
+        const r = a && a.getClientRects()[0];
+        if (r) {
+          // top of the text's line box (not of the glyph box), so the first lines are level
+          const lh = parseFloat(getComputedStyle(a).lineHeight) || r.height;
+          b.ideal = r.top - c.top - (lh - r.height) / 2;
+          b.left = r.left;
+        } else {
+          b.ideal = (b.y || 0) - (b.off || 0);
+          b.left = 0;
         }
       }
-    }
-    el.style.top = b.y + "px";
-  }
-
-  // Notes saved before columns existed sit wherever they were dragged: put each one on
-  // the line of its linked word once (outer notes first, so inner words are already in place).
-  function snapToLines(ids) {
-    const c = canvas.getBoundingClientRect();
-    ids.sort((x, y) => (boxes[x].col || 1) - (boxes[y].col || 1));
-    for (const id of ids) {
-      const a = anchor(id);
-      const rects = a ? a.getClientRects() : [];
-      if (!rects.length) continue;
-      boxes[id].y = Math.max(0, rects[rects.length - 1].top - c.top);
-      boxEl(id).style.top = boxes[id].y + "px";
+      ids.sort((x, y) => boxes[x].ideal - boxes[y].ideal || boxes[x].left - boxes[y].left);
+      let floor = 0;
+      for (const id of ids) {
+        const b = boxes[id];
+        b.floor = floor;
+        b.y = Math.max(b.ideal + (b.off || 0), floor);
+        boxEl(id).style.top = b.y + "px";
+        floor = b.y + boxEl(id).offsetHeight + STACK_GAP;
+      }
     }
   }
 
@@ -662,8 +664,17 @@
     canvas.style.minHeight = Math.max(window.innerHeight, h + 600) + "px";
   }
 
-  // Connector: from the end of the linked word straight out along its underline to the gap
-  // before the note's column, then vertically to the note's first line, then into the note.
+  // Connectors are faint; the one for the note you hover or edit lights up.
+  const hotIds = new Set();
+  function setHot(id, on) {
+    if (on) hotIds.add(id); else hotIds.delete(id);
+    const p = svg.querySelector(`path[data-id="${id}"]`);
+    if (p) p.classList.toggle("hot", on);
+  }
+
+  // Connector: from the end of the first line of the linked text straight out along its underline
+  // to the gap before the note's column, then vertically to the note's first line, then into the
+  // note. When the note is level with the text the line is perfectly straight.
   function redraw() {
     layout();
     fitCanvas();
@@ -679,15 +690,17 @@
 
       const rects = a.getClientRects();
       if (!rects.length) continue;
-      const last = rects[rects.length - 1];
+      const first = rects[0];
       const bx = el.offsetLeft;
-      const ax = last.right - c.left;
-      const ay = last.bottom - c.top - 2; // on the underline
-      const ty = el.offsetTop + 11;       // middle of the note's first line
+      const ax = first.right - c.left;
+      const ay = first.bottom - c.top - 2;            // on the underline of the first line
+      const ty = el.offsetTop + (ay - boxes[id].ideal); // same spot in the note's first line
       const vx = Math.max(ax, bx - GAP / 2);
 
       const path = document.createElementNS(NS, "path");
       path.setAttribute("d", `M ${ax} ${ay} H ${vx} V ${ty} H ${bx}`);
+      path.dataset.id = id;
+      if (hotIds.has(id)) path.classList.add("hot");
       svg.appendChild(path);
     }
   }
@@ -731,7 +744,15 @@
 
   /* ---------- bullet lists ---------- */
 
-  const BULLET = /^[ \t]*[-*$^] +/;
+  // a list line starts with a bullet (- * $ ^) or a number (1. or 1)) followed by a space
+  const BULLET = /^[ \t]*(?:[-*$^]|\d{1,3}[.)]) +/;
+  const NUMBERED = /^([ \t]*)(\d{1,3})([.)] +)$/;
+  // the marker to start the next line with: same bullet, or the next number
+  const nextMarker = (marker) => {
+    const n = NUMBERED.exec(marker);
+    return n ? n[1] + (parseInt(n[2], 10) + 1) + n[3] : marker;
+  };
+  const INDENT = "    "; // what Tab inserts or indents by
 
   function editableHost() {
     const a = document.activeElement;
@@ -768,7 +789,8 @@
     return null;
   }
 
-  // Enter continues a bullet line, Enter on an empty bullet ends the list, Tab / Shift+Tab indent.
+  // Enter continues a bullet or numbered line (and keeps indentation on any line), Enter on an empty
+  // list line ends the list, Tab / Shift+Tab indent / outdent.
   function handleListKeys(e) {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return false;
     const host = editableHost();
@@ -778,30 +800,40 @@
       const ln = lineAtCaret(host);
       if (!ln || ln.before.includes("\n")) return false;
       const m = BULLET.exec(ln.before);
-      if (!m) return false;
+      if (!m) {
+        // not a list line: a new line keeps the indentation of the one above
+        const indent = /^[ \t]+/.exec(ln.before);
+        if (!indent || ln.before.trim() === "") return false;
+        e.preventDefault();
+        document.execCommand("insertParagraph");
+        document.execCommand("insertText", false, indent[0]);
+        return true;
+      }
       e.preventDefault();
       if (ln.before.slice(m[0].length).trim() === "" && ln.after.trim() === "") {
-        ln.pre.deleteContents();
+        ln.pre.deleteContents(); // empty bullet or number: Enter ends the list
         host.dispatchEvent(new Event("input", { bubbles: true }));
       } else {
         document.execCommand("insertParagraph");
-        document.execCommand("insertText", false, m[0]);
+        document.execCommand("insertText", false, nextMarker(m[0]));
       }
       return true;
     }
 
     if (e.key === "Tab") {
-      const ln = lineAtCaret(host);
-      if (!ln || !BULLET.test(ln.before + ln.after)) return false;
+      // Tab always stays in the text (it must not jump to the browser toolbar)
       e.preventDefault();
+      const ln = lineAtCaret(host);
       if (e.shiftKey) {
-        const first = firstText(ln.block);
-        if (first) {
-          const n = first.data.startsWith("  ") ? 2 : /^[ \t]/.test(first.data) ? 1 : 0;
-          if (n) first.deleteData(0, n);
-        }
+        const first = ln && firstText(ln.block);
+        if (!first) return true;
+        const m = /^( {1,4}|\t)/.exec(first.data);
+        if (m) first.deleteData(0, m[0].length);
+      } else if (ln && BULLET.test(ln.before + ln.after)) {
+        ln.block.insertBefore(document.createTextNode(INDENT), ln.block.firstChild); // indent the bullet
       } else {
-        ln.block.insertBefore(document.createTextNode("  "), ln.block.firstChild);
+        document.execCommand("insertText", false, INDENT); // plain text: insert at the caret
+        return true;
       }
       host.dispatchEvent(new Event("input", { bubbles: true }));
       return true;
@@ -896,6 +928,10 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && editableHost()) {
+      document.activeElement.blur(); // Tab is captured by the text, Esc hands focus back
+      return;
+    }
     if (handleListKeys(e)) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyZ" && deletionIsLatest && undoStack.length) {
       e.preventDefault();

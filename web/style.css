@@ -4,6 +4,8 @@
   --text: #e8e8e8;
   --muted: #6f6f6f;
   --line: #93a4ff;
+  --connector: rgba(150, 162, 215, .26);
+  --connector-hot: rgba(150, 162, 215, .85);
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -101,7 +103,8 @@ button.file-caret:hover { color: var(--text); }
   pointer-events: none;
   overflow: visible;
 }
-#lines path { fill: none; stroke: var(--line); stroke-width: 1.5; }
+#lines path { fill: none; stroke: var(--connector); stroke-width: 1; transition: stroke .12s; }
+#lines path.hot { stroke: var(--connector-hot); }
 
 /* A note is just another node of text, styled like the root. */
 .box {
