@@ -106,6 +106,12 @@
     canvas.querySelectorAll(".link").forEach((a) => {
       if (!boxes[a.dataset.id]) unwrap(a);
     });
+    const legacy = Object.keys(boxes).filter((bid) => boxes[bid].col === undefined);
+    layout();
+    if (legacy.length) {
+      snapToLines(legacy);
+      scheduleSave();
+    }
     redraw();
     window.scrollTo(0, 0);
     renderFiles();
@@ -412,18 +418,14 @@
     window.getSelection().removeAllRanges();
 
     const c = canvas.getBoundingClientRect();
-    const r = span.getBoundingClientRect();
+    const rects = span.getClientRects();
+    const last = rects[rects.length - 1] || span.getBoundingClientRect();
     const parentBox = span.closest(".box");
-    const baseRight = parentBox
-      ? parentBox.getBoundingClientRect().right - c.left
-      : editor.getBoundingClientRect().right - c.left;
-    boxes[id] = {
-      x: Math.max(baseRight + (parentBox ? 60 : 80), r.right - c.left + 40),
-      y: r.bottom - c.top + 30,
-      html: "",
-    };
+    boxes[id] = { col: 1, y: Math.max(0, last.top - c.top), html: "" };
     if (parentBox) boxes[parentBox.dataset.id].html = s.host.innerHTML;
     renderBox(id);
+    layout();
+    placeFree(id);
     redraw();
     focusBox(id);
     scheduleSave();
@@ -436,8 +438,7 @@
     const el = document.createElement("div");
     el.className = "box";
     el.dataset.id = id;
-    el.style.left = b.x + "px";
-    el.style.top = b.y + "px";
+    el.style.top = (b.y || 0) + "px";
 
     const bar = document.createElement("div");
     bar.className = "box-bar";
@@ -558,14 +559,12 @@
     if (e.target.closest(".box-del")) return;
     e.preventDefault();
     bar.setPointerCapture(e.pointerId);
-    const startX = e.clientX, startY = e.clientY;
-    const ox = boxes[id].x, oy = boxes[id].y;
+    const startY = e.clientY;
+    const oy = boxes[id].y;
     setActive(id);
 
     const move = (ev) => {
-      boxes[id].x = Math.max(0, ox + ev.clientX - startX);
-      boxes[id].y = Math.max(0, oy + ev.clientY - startY);
-      el.style.left = boxes[id].x + "px";
+      boxes[id].y = Math.max(0, oy + ev.clientY - startY); // vertical only: the column is fixed
       el.style.top = boxes[id].y + "px";
       redraw();
     };
@@ -583,20 +582,90 @@
 
   /* ---------- connectors ---------- */
 
+  /* ---------- columns ---------- */
+
+  // The root text is column 0 and is twice as wide as every other column. A note lives in
+  // column N when it hangs N links deep: notes linked from the root text are in column 1,
+  // notes linked from those notes are in column 2, and so on. Notes only move vertically.
+  const COL = 280; // width of a note column
+  const GAP = 56;  // space between columns, where connector lines run
+
+  const colLeft = (col) => editor.offsetLeft + editor.offsetWidth + GAP + (col - 1) * (COL + GAP);
+
+  function depthOf(id, seen = new Set()) {
+    if (seen.has(id)) return 1;
+    seen.add(id);
+    const a = anchor(id);
+    const parentBox = a && a.closest(".box");
+    return parentBox ? depthOf(parentBox.dataset.id, seen) + 1 : 1;
+  }
+
+  function layout() {
+    editor.style.width = 2 * COL + "px";
+    for (const id of Object.keys(boxes)) {
+      const el = boxEl(id);
+      if (!el) continue;
+      const b = boxes[id];
+      b.col = anchor(id) ? depthOf(id) : b.col || 1; // a note without a link keeps its column
+      el.style.width = COL + "px";
+      el.style.left = colLeft(b.col) + "px";
+      el.style.top = (b.y || 0) + "px";
+    }
+  }
+
+  // Move a new note down until it does not sit on top of another note in its column.
+  function placeFree(id) {
+    const b = boxes[id];
+    const el = boxEl(id);
+    if (!el) return;
+    const h = el.offsetHeight;
+    for (let moved = true, guard = 0; moved && guard < 100; guard++) {
+      moved = false;
+      for (const oid of Object.keys(boxes)) {
+        const ob = boxes[oid];
+        const oel = boxEl(oid);
+        if (oid === id || !oel || ob.col !== b.col) continue;
+        const bottom = ob.y + oel.offsetHeight;
+        if (b.y < bottom + 8 && b.y + h > ob.y - 8) {
+          b.y = bottom + 8;
+          moved = true;
+        }
+      }
+    }
+    el.style.top = b.y + "px";
+  }
+
+  // Notes saved before columns existed sit wherever they were dragged: put each one on
+  // the line of its linked word once (outer notes first, so inner words are already in place).
+  function snapToLines(ids) {
+    const c = canvas.getBoundingClientRect();
+    ids.sort((x, y) => (boxes[x].col || 1) - (boxes[y].col || 1));
+    for (const id of ids) {
+      const a = anchor(id);
+      const rects = a ? a.getClientRects() : [];
+      if (!rects.length) continue;
+      boxes[id].y = Math.max(0, rects[rects.length - 1].top - c.top);
+      boxEl(id).style.top = boxes[id].y + "px";
+    }
+  }
+
   // Keep scrollable room past the furthest note so the canvas can be scrolled freely.
   function fitCanvas() {
     let w = 0, h = 0;
     for (const id of Object.keys(boxes)) {
       const el = boxEl(id);
       if (!el) continue;
-      w = Math.max(w, boxes[id].x + el.offsetWidth);
+      w = Math.max(w, el.offsetLeft + el.offsetWidth);
       h = Math.max(h, boxes[id].y + el.offsetHeight);
     }
     canvas.style.minWidth = Math.max(window.innerWidth - sidebar.offsetWidth, w + 600) + "px";
     canvas.style.minHeight = Math.max(window.innerHeight, h + 600) + "px";
   }
 
+  // Connector: from the end of the linked word straight out along its underline to the gap
+  // before the note's column, then vertically to the note's first line, then into the note.
   function redraw() {
+    layout();
     fitCanvas();
     svg.replaceChildren();
     const c = canvas.getBoundingClientRect();
@@ -611,15 +680,14 @@
       const rects = a.getClientRects();
       if (!rects.length) continue;
       const last = rects[rects.length - 1];
-      const ax = last.right - c.left - 1;
-      const bx = boxes[id].x;
-      const by = boxes[id].y + 11; // middle of the first line
-      const goingUp = by < last.top - c.top;
-      const ay = (goingUp ? last.top : last.bottom) - c.top;
-      const targetX = ax <= bx ? bx : bx + el.offsetWidth;
+      const bx = el.offsetLeft;
+      const ax = last.right - c.left;
+      const ay = last.bottom - c.top - 2; // on the underline
+      const ty = el.offsetTop + 11;       // middle of the note's first line
+      const vx = Math.max(ax, bx - GAP / 2);
 
       const path = document.createElementNS(NS, "path");
-      path.setAttribute("d", `M ${ax} ${ay} V ${by} H ${targetX}`);
+      path.setAttribute("d", `M ${ax} ${ay} H ${vx} V ${ty} H ${bx}`);
       svg.appendChild(path);
     }
   }

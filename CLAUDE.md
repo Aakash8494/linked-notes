@@ -8,11 +8,12 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 
 ## Data model
 - `html`: the editor's `innerHTML` (contenteditable div, plain-text paste).
-- `boxes`: `{ id: { x, y, html } }`, positions relative to `#canvas`. Notes are contenteditable too and can contain links (any depth).
+- `boxes`: `{ id: { col, y, html } }`. Notes are contenteditable too and can contain links (any depth). Layout is columns: the root text is column 0 and is 2*COL wide; a note is in column N when it hangs N links deep (derived from the DOM in `layout()`), COL wide, with a GAP between columns. Notes drag vertically only. A new note is placed on the same line as its word, pushed down if that spot is taken. Older saves with `x` get snapped to their word's line once on open.
 - A link is `<span class="link" data-id="ID">`; the note with the same id is its box. `[[name]]` file links are `<span class="wiki">[[name]]</span>`, matched to files by name (case-insensitive).
 
 ## Behaviour already built (keep it)
 - Link selection: Alt+L or Ctrl/Cmd+L. Highlight: Alt+H. Red text: Alt+R (toggle). Shortcuts use `e.code`, so they work on Mac Option.
+- Connector: from the end of the linked word along its underline to the gap before the note's column, vertically to the note's first line, then into the note. Lighter blue.
 - Notes look like plain text; a drag strip and × appear on hover. Ctrl/Cmd+Z right after deleting a note restores it (undo stack in `app.js`, only valid until the next edit).
 - Free scroll: canvas keeps 600px of runway past the furthest note; drag empty space or middle mouse to pan.
 - Left panel: file tree (nest with the per-file +, drag to reorder / nest, collapse), rename, delete, plus "Linked from" backlinks.
