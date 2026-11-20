@@ -10,7 +10,10 @@
 <aside id="sidebar">
   <div id="sidebar-head">
     <span>Files</span>
-    <button id="new-file" type="button" title="New file" aria-label="New file">+</button>
+    <span class="sidebar-tools">
+      <button id="history-btn" type="button" title="Version history" aria-label="Version history">↺</button>
+      <button id="new-file" type="button" title="New file" aria-label="New file">+</button>
+    </span>
   </div>
   <ul id="files"></ul>
   <div id="backlinks-wrap">
@@ -20,11 +23,25 @@
 </aside>
 <div id="canvas">
   <div id="editor" contenteditable="true" spellcheck="false" aria-label="Notes"></div>
+  <div id="blocks"></div>
   <svg id="lines" aria-hidden="true"></svg>
+  <div id="folds"></div>
+  <div id="colctl"></div>
   <div id="boxes"></div>
 </div>
 <button id="link-btn" type="button" hidden>Link selection</button>
 <div id="status" role="status"></div>
+<section id="history" hidden aria-label="Version history">
+  <header><span id="history-title">History</span><button id="history-close" type="button" aria-label="Close">×</button></header>
+  <ul id="history-list"></ul>
+  <div id="history-view">
+    <pre id="history-text"></pre>
+    <div id="history-actions">
+      <button id="history-restore" type="button" disabled>Restore this version</button>
+      <button id="history-copy" type="button" disabled>Copy text</button>
+    </div>
+  </div>
+</section>
 <script src="app.js"></script>
 </body>
 </html>

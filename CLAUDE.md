@@ -3,7 +3,7 @@
 Single-user note app. Plain text with words/phrases linked to movable side notes, drawn with blue connector lines (mind-map style). Go server + vanilla JS frontend, no build step, no dependencies.
 
 ## Layout
-- `main.go` stdlib-only server. Embeds `web/`. API: `GET/POST /api/files` (POST takes `{name, parent}`), `GET/PUT/DELETE /api/files/{id}`, `GET /api/files/{id}/backlinks`, `PUT /api/tree` (order, nesting, collapsed), `POST /api/images` (content-addressed uploads to `notes/images/`, served at `/images/<sha256>.<ext>`). Sidebar order and nesting live in `notes/index.json`; array order is display order, `parent` gives nesting; deleting a file moves its children up a level. One JSON file per note file in `notes/<id>.json` (`{name, html, boxes}`), previous versions copied to `notes/.history/<id>/` before each overwrite.
+- `main.go` stdlib-only server. Embeds `web/`. API: `GET/POST /api/files` (POST takes `{name, parent}`), `GET/PUT/DELETE /api/files/{id}`, `GET /api/files/{id}/backlinks`, `GET /api/files/{id}/versions` (+ `/versions/{name}` text), `POST /api/files/{id}/restore`, `PUT /api/files/{id}?manual=1` (Cmd/Ctrl+S), `PUT /api/tree` (order, nesting, collapsed), `POST /api/images` (content-addressed uploads to `notes/images/`, served at `/images/<sha256>.<ext>`). Sidebar order and nesting live in `notes/index.json`; array order is display order, `parent` gives nesting; deleting a file moves its children up a level. One JSON file per note file in `notes/<id>.json` (`{name, html, boxes}`), previous versions copied to `notes/.history/<id>/` before each overwrite.
 - `web/index.html`, `web/style.css`, `web/app.js` (single IIFE).
 
 ## Data model
@@ -18,6 +18,7 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 - Free scroll: canvas keeps 600px of runway past the furthest note; drag empty space or middle mouse to pan.
 - Left panel: file tree (nest with the per-file +, drag to reorder / nest, collapse), rename, delete, plus "Linked from" backlinks.
 - Paste an image from the clipboard (Greenshot etc.): uploaded to the server, inserted as `<img>`; layout redraws on image load.
+- Folding by indentation: lines deeper than the line above are its children; `data-folded` on a line's `<div>` hides them (`.fold-hidden`, computed in `lineInfo()` / `applyFolds()` on every redraw). The loose first line is wrapped in a `<div>` when first folded. Arrow buttons are overlay elements (`#folds`) in the margin; Alt+Z toggles from the caret. Notes anchored in hidden text are hidden by `layout()`. Selection + Tab / Shift+Tab indents every selected line (`indentSelection`, not undoable with Ctrl+Z).
 - Lists (`-`, `*`, `$`, `^` or `1.` / `1)` + space): Enter continues (numbers increment, not renumbered later items), Enter on an empty item ends the list; Enter on any indented line keeps its indentation; Tab / Shift+Tab always stay in the text: bullets indent by INDENT (4 spaces), other lines get INDENT inserted at the caret, Shift+Tab removes up to 4 leading spaces; Esc blurs the text box.
 
 ## Hard rules learned the painful way
@@ -33,3 +34,22 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 
 ## Run
 `go run .` then open http://127.0.0.1:8080 (flags `-addr`, `-data notes`).
+
+## Versions (server, main.go)
+- A version = full copy of the file in `notes/.history/<id>/<UTC time>-<kind>.json` (kinds: auto, delete, manual, restore, trash). Created only when the *text* changes (`docText`: root + notes, markup/positions/folds/widths ignored): >=300 unsaved chars (`autoChars`), or >=15 min since the newest with any text change, or a save removing >=150 chars not already in the newest version (`deleteChars`, stores the state before). Cmd/Ctrl+S stores the new state as `manual` unless its text equals the newest version. `prune`: all auto versions 48h, then 1/day to 30 days; other kinds 90 days; cap 500. Tests in `main_test.go`.
+- History panel (client): lists versions with "then -X / +Y chars" and a preview of the removed text; Restore saves the open state first, then reloads without saving the stale screen (`openFile(id, true)`).
+
+## Layout rules added later
+- `cols` ({col: 1|2}) saved with the file: column width multipliers (root default 2, notes 1). Strips at the top of each column (`#colctl`) switch them.
+- Every text box keeps all lines as `<div>`s (`ensureFirstLineDiv` wraps the loose first line, skipped during IME composition). Wrapped lines hang via per-line padding-left + negative text-indent measured from the indent/marker (`applyHang`).
+- Root blocks: `blocksOf(lineInfo(editor))` (Python-style: title + deeper-indented lines, or a paragraph of plain lines); borders are overlay divs in `#blocks`. Notes get a CSS outline. Shift+click on a fold arrow folds/unfolds the whole subtree (`toggleFold(..., deep)`).
+- Enter on empty indented lines: 1st and 2nd keep the indent, the 3rd falls back to the browser default (no indent). Alt+H / Alt+R decide on/off from the computed style of the selected text (`toggleFormat`).
+
+## Running and distribution
+- `main.go` is the whole server and also the launcher: opens the browser (`-open=false` to skip, `-app` for a Chrome/Edge/Brave/Chromium `--app=` window), falls back to the next free port unless `-addr` was given, and if a linked-notes server already answers `/api/ping` on the default address it only opens that one (two servers on one `notes/` folder would clobber each other).
+- Default data dir: `notes/` next to a built binary, or `./notes` under `go run` (detected by "go-build" in the executable path).
+- `run.sh` / `run.command` / `run.bat` start it with `-app`; `Makefile` has run, app, build, test, dist (cross-compiles 5 targets into `dist/`); `.github/workflows/release.yml` builds them on a `v*` tag (never run yet).
+
+## File tree dividers
+- A divider is an item in `notes/index.json` / `PUT /api/tree` with `type: "divider"` and `style: "line"|"space"` (id = 8 hex chars made by the client). It has no file. Dividers are created by naming them in the tree PUT and deleted by leaving them out; they cannot be parents (`fixParents`), dropping on a divider's middle means "after".
+- Column widths are 1x / 2x / 3x (`cols`).

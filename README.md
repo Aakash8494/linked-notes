@@ -2,8 +2,26 @@
 
 Plain-text notes where any word can be linked to a movable side note.
 
-- The left panel is a tree. `+` at the top creates a file; hover a file for `+` (new file inside it), the pencil (rename) and × (delete; files inside move up a level). Drag a file to reorder it: drop on the top or bottom edge of another file to place it before or after, or on the middle to nest it inside. Drop on the empty area to move it to the end of the top level. The arrow collapses a branch.
+## Quick start
+
+```sh
+git clone <this repo> linked-notes
+cd linked-notes
+go run .            # starts the app and opens it in your browser
+go run . -app       # same, in its own bare window (Chrome, Edge, Brave or Chromium)
+```
+
+Or just double-click `run.command` (macOS), `run.bat` (Windows) or run `./run.sh` (Linux/macOS terminal): they start the app in its own window. You need [Go](https://go.dev/dl/) 1.21 or newer and nothing else: there are no dependencies and no build step.
+
+- **Already running?** Starting it a second time just opens the copy that is already running instead of starting another. If port 8080 is taken by something else it uses the next free one.
+- **Where are my notes?** In the `notes/` folder next to the program (in the repo folder when you use `go run .`). It is git-ignored, so notes never end up in the repo. Back it up or sync it however you like.
+- **Flags:** `-addr 127.0.0.1:8080`, `-data notes`, `-open=false` (do not open a browser), `-app` (bare app window).
+- **No Go installed?** `make dist` builds standalone programs for macOS (Apple Silicon and Intel), Linux and Windows into `dist/`. Pushing a tag such as `git tag v1.0 && git push origin v1.0` makes GitHub build them and attach them to a release (`.github/workflows/release.yml`). On macOS, a program downloaded from the internet needs `xattr -d com.apple.quarantine <file>` once, because it is not signed.
+- `make test` runs `go vet` and the Go tests.
+
+- The left panel is a tree. `+` at the top creates a file; hover a file for `+` (new file inside it), `─` (add a divider below it), the pencil (rename) and × (delete; files inside move up a level). A divider is a thin line between files; click it to turn it into an empty gap and back, drag it like a file, delete it with ×. Drag a file to reorder it: drop on the top or bottom edge of another file to place it before or after, or on the middle to nest it inside. Drop on the empty area to move it to the end of the top level. The arrow collapses a branch.
 - Paste an image (for example a Greenshot clipboard capture) with Ctrl/Cmd+V in the editor or a note. It is uploaded to `notes/images/` and shown inline. Double-click it to open full size.
+- Select several lines and press Tab or Shift+Tab to indent or outdent all of them. Lines indented deeper than the line above are its children: a small arrow appears in the margin next to such a line, and clicking it (or pressing `Alt+Z` on the line or any of its children) folds the children away. A folded line shows `…`, and notes linked from hidden text are hidden with it. Enter on a folded line unfolds it first. Works in the editor and in notes.
 - Type freely. Lines starting with `-`, `*`, `$` or `^` and a space are bullets, and `1.` or `1)` and a space start a numbered list: Enter continues the list (numbers count up), Enter on an empty item ends it. Enter on any indented line keeps that indentation, Tab / Shift+Tab indent / outdent (on any line: Tab inserts four spaces at the caret, Shift+Tab removes up to four from the start of the line; Esc leaves the text box so Tab can move focus on).
 - Type `[[file name]]` (in the editor or a note) to link to another file. Click it to open the file, or create it if it doesn't exist yet. Alt+click edits the link text. The panel's **Linked from** list shows which files link to the open one. Links match by name, so renaming a file doesn't rewrite `[[...]]` links to it.
 - Select a word or phrase, then press `Alt+L` or `Ctrl/Cmd+L` (or click **Link selection**).
@@ -14,24 +32,41 @@ Plain-text notes where any word can be linked to a movable side note.
 - Drag a note by its top bar. Notes only move up and down inside their column. A note follows its text when you add or remove lines, and notes in a column never overlap: one that would land on another is pushed below it. You can't drag a note up over the note above it. Delete it with `×` (the link is removed too, along with any notes linked from inside it). `Ctrl/Cmd+Z` right after a delete brings it back.
 - Click a linked word, in the editor or in a note, to jump to its note. `Alt`+click to edit the word itself.
 
-## Run
+## Data
 
-```sh
-go run .
-# http://127.0.0.1:8080
-```
+Each file is saved as `notes/<id>.json` by the Go server (stdlib only, frontend embedded in the binary). The order and nesting of the file tree, with its dividers, is in `notes/index.json`; pasted images are in `notes/images/`. A `data.json` from an earlier version is imported as "Untitled" on first run.
 
-Flags: `-addr 127.0.0.1:8080`, `-data notes` (directory, one JSON file per note file).
+Version history is described below.
 
-Each file is saved as `notes/<id>.json` by the Go server (stdlib only, frontend embedded in the binary). A `data.json` from an earlier version is imported as "Untitled" on first run.
-
-Before a save overwrites a file, the previous version is copied to `notes/.history/<id>/` (at most one copy every 20 seconds, immediately on a big shrink or a delete; newest 100 kept). To restore, copy a history file over `notes/<id>.json`.
-
-## Layout
+## Project files
 
 ```
 main.go        server: static files, /api/files (list, create, read, write, delete), /api/tree (order and nesting), /api/images (+ /images/)
 web/index.html page
 web/style.css  styles
 web/app.js     editor, links, drag, connector lines
+main_test.go   Go tests (versions, tree, dividers)
+Makefile       run / app / build / test / dist
+run.sh, run.command, run.bat   one-click start
 ```
+
+## Versions and history
+
+A version is a full copy of a file, kept in `notes/.history/<id>/`. Versions are made only when the **text** changes (root text and notes; moving notes, folding and column widths never count):
+
+- about 300 characters of new text have built up since the newest version, or 15 minutes have passed with any text change;
+- a save is about to remove 150 or more characters that no version has yet (the state just before the deletion is kept);
+- you press Cmd/Ctrl+S (saves now; makes a version only if the text differs from the newest one, otherwise says "nothing new to version");
+- before a restore, and when a file is deleted.
+
+Retention: automatic versions are all kept for 48 hours, then one per day for 30 days; "before a deletion", "saved by you", "before a restore" and deleted-file versions are kept 90 days; at most 500 per file.
+
+The ↺ button at the top of the file panel opens the History panel: each version shows its time, why it was made, how many characters changed after it, and a preview of the text that was lost. Click one to read it, copy its text, or restore it (what is open now is saved as a version first).
+
+## Layout
+
+- Each column is 1x, 2x or 3x wide. Hover the strip at the top of a column and pick a width. The root text defaults to 2x, notes to 1x. The choice is saved with the file.
+- The root text is drawn as Python-style blocks with a light border: a title line plus the lines indented under it, or one paragraph of plain lines. Each note has a light outline too. The arrow on a title folds its block; Shift+click also folds or unfolds every line inside it. Notes linked from hidden text hide with it.
+- Wrapped lines hang under the start of their text (the indent, and after the marker on list lines).
+- Enter keeps the indent on indented lines: the first two Enters on an empty indented line keep it, the third drops back to no indent.
+- Alt+H and Alt+R toggle: pressing again on highlighted or red text removes it.
