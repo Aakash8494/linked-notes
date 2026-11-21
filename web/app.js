@@ -53,31 +53,64 @@
     return false;
   }
 
+  let dirty = false;        // there are edits that are not on the server yet
+  let maxWaitTimer = null;
+
+  // Autosave: 0.4 s after you stop typing, at most 3 s after the first unsaved edit even if you
+  // never pause, immediately when you switch tabs or windows, and a keep-alive save on close.
   function scheduleSave() {
+    dirty = true;
     clearTimeout(saveTimer);
     statusEl.textContent = "Unsaved";
     saveTimer = setTimeout(save, 400);
+    if (!maxWaitTimer) maxWaitTimer = setTimeout(save, 3000);
+  }
+
+  // What gets saved. A video that is playing is saved as its card again (the player is not kept).
+  function payload() {
+    const strip = (h) => h.replace(/<iframe[\s\S]*?<\/iframe>/gi, "");
+    const bx = {};
+    for (const [id, b] of Object.entries(boxes)) bx[id] = { ...b, html: strip(b.html || "") };
+    return { name: current.name, html: strip(editor.innerHTML), boxes: bx, cols };
   }
 
   // manual = Cmd/Ctrl+S: also asks the server for a version of this exact text (it makes none
   // when the newest version already has the same text).
   async function save(manual = false) {
     clearTimeout(saveTimer);
+    clearTimeout(maxWaitTimer);
+    maxWaitTimer = null;
     if (!current) return null;
+    dirty = false;
     try {
-      const res = await api(
-        `/api/files/${current.id}${manual ? "?manual=1" : ""}`,
-        withBody("PUT", { name: current.name, html: editor.innerHTML, boxes, cols })
-      );
-      statusEl.textContent = manual
+      const res = await api(`/api/files/${current.id}${manual === true ? "?manual=1" : ""}`, withBody("PUT", payload()));
+      statusEl.textContent = manual === true
         ? res && res.version === "created" ? "Version saved" : "Saved \u00B7 nothing new to version"
-        : "Saved";
+        : dirty ? "Unsaved" : "Saved";
       return res;
     } catch (_) {
-      statusEl.textContent = "Save failed";
+      dirty = true;
+      statusEl.textContent = "Save failed, retrying";
+      saveTimer = setTimeout(save, 5000);
       return null;
     }
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && dirty) save();
+  });
+  window.addEventListener("blur", () => { if (dirty) save(); });
+  window.addEventListener("pagehide", () => {
+    if (dirty && current) {
+      fetch(`/api/files/${current.id}`, { ...withBody("PUT", payload()), keepalive: true }).catch(() => {});
+    }
+  });
+  window.addEventListener("beforeunload", (e) => {
+    if (dirty) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
   // Persist the sidebar's order, nesting and collapsed state.
   async function saveTree() {
@@ -850,9 +883,9 @@
     if (p) p.classList.toggle("hot", on);
   }
 
-  // Connector: from the end of the first line of the linked text straight out along its underline
-  // to the gap before the note's column, then vertically to the note's first line, then into the
-  // note. When the note is level with the text the line is perfectly straight.
+  // Connector: from the end of the linked text (the end of its last line) straight out along the
+  // underline to the gap before the note's column, then vertically to the note's first line, then
+  // into the note. For a one-line link that is level with its note the line is perfectly straight.
   function redraw() {
     for (const host of allHosts()) {
       ensureFirstLineDiv(host);
@@ -876,10 +909,11 @@
       const rects = a.getClientRects();
       if (!rects.length) continue;
       const first = rects[0];
+      const last = rects[rects.length - 1];
       const bx = el.offsetLeft;
-      const ax = first.right - c.left;
-      const ay = first.bottom - c.top - 2;            // on the underline of the first line
-      const ty = el.offsetTop + (ay - boxes[id].ideal); // same spot in the note's first line
+      const ax = last.right - c.left;                 // from the end of the linked text
+      const ay = last.bottom - c.top - 2;             // along the underline of its last line
+      const ty = el.offsetTop + (first.bottom - c.top - 2 - boxes[id].ideal); // into the note's first line
       const vx = Math.max(ax, bx - GAP / 2);
 
       const path = document.createElementNS(NS, "path");
@@ -923,7 +957,7 @@
     }
     for (const l of lines) {
       const text = l.nodes.map((n) => n.textContent).join("");
-      const hasImg = l.nodes.some((n) => n.nodeType === 1 && (n.tagName === "IMG" || n.querySelector("img")));
+      const hasImg = l.nodes.some((n) => n.nodeType === 1 && (n.tagName === "IMG" || n.querySelector("img, .yt")));
       l.indent = indentOf(text);
       l.blank = text.trim() === "" && !hasImg;
       l.folded = !!(l.el && l.el.dataset.folded);
@@ -1004,7 +1038,6 @@
 
   // Wrapped lines hang under the start of their text: the indent, and for list lines also the
   // marker, so a long "1. text" or indented line keeps its left edge when it wraps.
-  const PREFIX = /^[ \t]*(?:(?:[-*$^]|\d{1,3}[.)])[ \t]+)?/;
   const widthCache = new Map();
   let measurer = null;
   function textWidth(str) {
@@ -1028,7 +1061,7 @@
   function applyHang(host) {
     for (const l of lineInfo(host)) {
       if (!l.el) continue;
-      const px = Math.round(textWidth(PREFIX.exec(l.el.textContent)[0]) * 10) / 10;
+      const px = Math.round(textWidth(prefixOf(l.el.textContent)) * 10) / 10;
       const pad = px ? px + "px" : "";
       if (l.el.style.paddingLeft !== pad) {
         l.el.style.paddingLeft = pad;
@@ -1045,30 +1078,29 @@
     return r.getBoundingClientRect();
   }
 
-  // Python-style blocks: a title line owns every line indented deeper below it; plain lines
-  // with no indented lines under them form one block per paragraph (until a blank line).
+  // Boxes in the root text: lines stay in one box until a run of two or more blank lines (that is,
+  // three Enters). A single blank line, or a change of indentation, does not start a new box.
+  // (Folding still works by indentation inside a box: a line with deeper lines under it folds them.)
   function blocksOf(lines) {
     const blocks = [];
-    let i = 0;
-    while (i < lines.length) {
-      const l = lines[i];
+    let cur = [];
+    let blanks = 0;
+    const done = () => {
+      while (cur.length && cur[cur.length - 1].blank) cur.pop();
+      if (cur.length) blocks.push(cur);
+      cur = [];
+    };
+    for (const l of lines) {
       if (l.blank) {
-        i++;
+        blanks++;
+        if (cur.length) cur.push(l);
         continue;
       }
-      let last = i;
-      if (l.parent) {
-        for (let k = i + 1; k < lines.length; k++) {
-          if (lines[k].blank) continue;
-          if (lines[k].indent > l.indent) last = k;
-          else break;
-        }
-      } else {
-        while (last + 1 < lines.length && !lines[last + 1].blank && !lines[last + 1].parent && lines[last + 1].indent === l.indent) last++;
-      }
-      blocks.push(lines.slice(i, last + 1));
-      i = last + 1;
+      if (blanks >= 2) done();
+      blanks = 0;
+      cur.push(l);
     }
+    done();
     return blocks;
   }
 
@@ -1227,7 +1259,8 @@
 
   // Tab / Shift+Tab with a selection: indent or outdent every selected line.
   function indentSelection(host, range, outdent) {
-    let lines = lineInfo(host).filter((l) => !l.blank && l.nodes.some((n) => range.intersectsNode(n)));
+    const all = lineInfo(host);
+    let lines = all.filter((l) => !l.blank && l.nodes.some((n) => range.intersectsNode(n)));
     // a selection that ends at the very start of a line does not include that line
     lines = lines.filter((l) => {
       const r = document.createRange();
@@ -1236,6 +1269,7 @@
       return r.toString() !== "";
     });
     for (const l of lines) {
+      if (retargetNumber(all, all.indexOf(l), outdent ? -1 : 1)) continue; // numbered line: indent + renumber
       if (outdent) {
         let first = null;
         for (const n of l.nodes) {
@@ -1292,15 +1326,146 @@
 
   /* ---------- bullet lists ---------- */
 
-  // a list line starts with a bullet (- * $ ^) or a number (1. or 1)) followed by a space
-  const BULLET = /^[ \t]*(?:[-*$^]|\d{1,3}[.)]) +/;
-  const NUMBERED = /^([ \t]*)(\d{1,3})([.)] +)$/;
-  // the marker to start the next line with: same bullet, or the next number
-  const nextMarker = (marker) => {
-    const n = NUMBERED.exec(marker);
-    return n ? n[1] + (parseInt(n[2], 10) + 1) + n[3] : marker;
-  };
   const INDENT = "    "; // what Tab inserts or indents by
+
+  // ----- list markers -----
+  // A list line starts with a bullet (- * $ ^) or a number, then a space, optionally followed by an
+  // emoji. Numbered lists change style with depth: 1. 2. 3. then i. ii. iii. then a. b. c. and round again.
+  // Edit EMOJI_KEYS to change the emoji shortcuts (Alt+1 ... Alt+9; Alt+0 removes the emoji).
+  const EMOJI_KEYS = { Digit1: "\u2B50", Digit2: "\u2764\uFE0F", Digit3: "\u2705", Digit4: "\u2753", Digit5: "\u2757", Digit6: "\uD83D\uDCA1", Digit7: "\uD83D\uDD25", Digit8: "\u26A0\uFE0F", Digit9: "\uD83D\uDCCC" };
+  const EMOJI_RE = Object.values(EMOJI_KEYS).join("|");
+  const EMOJI_AFTER = new RegExp("^(" + EMOJI_RE + ")([ \\t]+)");
+  const EMOJI_LINE = new RegExp("^([ \\t]*)(" + EMOJI_RE + ")([ \\t]+)");
+  const NUM_STYLES = ["num", "roman", "alpha"];
+
+  const indentDepth = (str) => Math.ceil(indentOf(str) / 4); // 4 spaces = one level
+
+  function toRoman(n) {
+    const t = [[10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]];
+    let out = "";
+    for (const [v, r] of t) while (n >= v) { out += r; n -= v; }
+    return out;
+  }
+  function fromRoman(str) {
+    const vals = { i: 1, v: 5, x: 10 };
+    let n = 0;
+    for (let i = 0; i < str.length; i++) {
+      const v = vals[str[i]];
+      if (!v) return 0;
+      n += v < (vals[str[i + 1]] || 0) ? -v : v;
+    }
+    return n > 0 && n < 40 && toRoman(n) === str ? n : 0; // only proper numerals: "mix." is not a marker
+  }
+  const letterOf = (n) => String.fromCharCode(96 + ((n - 1) % 26) + 1);
+  const tokenOf = (kind, n) => (kind === "roman" ? toRoman(n) : kind === "alpha" ? letterOf(n) : String(n));
+
+  // Read the list marker at the start of a line (or null). `full` is everything up to the text.
+  function parseMarker(text) {
+    let info = null;
+    let m;
+    if ((m = /^([ \t]*)([-*$^])([ \t]+)/.exec(text))) {
+      info = { kind: "bullet", indent: m[1], mark: m[2], sep: m[3], base: m[0] };
+    } else if ((m = /^([ \t]*)(\d{1,3})([.)])([ \t]+)/.exec(text))) {
+      info = { kind: "num", indent: m[1], value: +m[2], punct: m[3], sep: m[4], base: m[0] };
+    } else if ((m = /^([ \t]+)([a-z]{1,6})([.)])([ \t]+)/.exec(text))) {
+      const style = NUM_STYLES[indentDepth(m[1]) % 3];
+      if (style === "roman" && fromRoman(m[2])) info = { kind: "roman", indent: m[1], value: fromRoman(m[2]), punct: m[3], sep: m[4], base: m[0] };
+      if (style === "alpha" && m[2].length === 1) info = { kind: "alpha", indent: m[1], value: m[2].charCodeAt(0) - 96, punct: m[3], sep: m[4], base: m[0] };
+    }
+    if (info) {
+      const e = EMOJI_AFTER.exec(text.slice(info.base.length));
+      info.emoji = e ? e[1] : "";
+      info.emojiSep = e ? e[2] : "";
+      info.full = info.base + (e ? e[0] : "");
+      return info;
+    }
+    if ((m = EMOJI_LINE.exec(text))) return { kind: "emoji", indent: m[1], emoji: m[2], emojiSep: m[3], base: m[0], full: m[0] };
+    return null;
+  }
+  const isListMarker = (m) => !!m && m.kind !== "emoji";
+
+  // what the next line of a list starts with: the same bullet, or the next number
+  function nextMarker(m) {
+    const tail = m.emoji ? m.emoji + m.emojiSep : "";
+    return m.kind === "bullet" ? m.indent + m.mark + m.sep + tail : m.indent + tokenOf(m.kind, m.value + 1) + m.punct + m.sep + tail;
+  }
+
+  // the text of a line that wrapped lines hang under: indent, marker and emoji
+  function prefixOf(text) {
+    const m = parseMarker(text);
+    return m ? m.full : /^[ \t]*/.exec(text)[0];
+  }
+
+  // Tab / Shift+Tab on a numbered line also changes its numbering style for the new depth, and
+  // continues the numbers of the previous line at that depth (or starts again at 1 / i / a).
+  function retargetNumber(lines, k, dir) {
+    const l = lines[k];
+    if (!l || !l.el) return false;
+    const text = l.el.textContent;
+    const m = parseMarker(text);
+    if (!m || m.kind === "bullet" || m.kind === "emoji") return false;
+    let newIndent = m.indent;
+    if (dir > 0) newIndent += INDENT;
+    else newIndent = newIndent.replace(/^( {1,4}|\t)/, "");
+    const kind = indentOf(newIndent) === 0 ? "num" : NUM_STYLES[indentDepth(newIndent) % 3];
+    let value = 1;
+    for (let j = k - 1; j >= 0; j--) {
+      if (lines[j].blank) continue;
+      const pt = lines[j].el ? lines[j].el.textContent : "";
+      const w = indentOf(/^[ \t]*/.exec(pt)[0]);
+      if (w < indentOf(newIndent)) break; // reached the parent line
+      if (w > indentOf(newIndent)) continue; // inside an earlier item's sub-list
+      const pm = parseMarker(pt);
+      if (pm && pm.kind === kind) value = pm.value + 1;
+      break;
+    }
+    const tail = m.emoji ? m.emoji + m.emojiSep : "";
+    const first = firstTextIn(l.el);
+    if (!first || first.data.length < m.full.length || !first.data.startsWith(m.full)) return false;
+    first.replaceData(0, m.full.length, newIndent + tokenOf(kind, value) + m.punct + m.sep + tail);
+    return true;
+  }
+
+  // character offset inside a line <div> -> a DOM point
+  function domPointAt(el, offset) {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let last = null;
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (offset <= n.length) return [n, offset];
+      offset -= n.length;
+      last = n;
+    }
+    return last ? [last, last.length] : [el, 0];
+  }
+
+  // Alt+1..9 puts an emoji after the list marker (or at the start of a plain line); pressing the same
+  // shortcut again removes it; another one replaces it; Alt+0 removes it.
+  function setLineEmoji(emoji) {
+    const host = editableHost();
+    if (!host) return;
+    const ln = lineAtCaret(host);
+    if (!ln || !ln.block || ln.block === host) return;
+    const text = ln.block.textContent;
+    const m = parseMarker(text);
+    const start = m ? m.base.length : /^[ \t]*/.exec(text)[0].length;
+    const oldEnd = m && m.emoji ? m.full.length : start;
+    const next = emoji && !(m && m.emoji === emoji) ? emoji + " " : "";
+    const sel = window.getSelection();
+    const caret = ln.before.length;
+    const [sn, so] = domPointAt(ln.block, start);
+    const [en, eo] = domPointAt(ln.block, oldEnd);
+    const r = document.createRange();
+    r.setStart(sn, so);
+    r.setEnd(en, eo);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    if (text.trim() === "") document.execCommand("insertText", false, next);
+    else if (next || oldEnd > start) document.execCommand("insertText", false, next);
+    const shift = next.length - (oldEnd - start);
+    const target = caret < start ? caret : caret < oldEnd ? start + next.length : caret + shift;
+    const [cn, co] = domPointAt(ln.block, Math.max(0, target));
+    sel.collapse(cn, co);
+  }
 
   function editableHost() {
     const a = document.activeElement;
@@ -1352,8 +1517,8 @@
         delete ln.block.dataset.folded;
         host.dispatchEvent(new Event("input", { bubbles: true })); // refresh what is hidden
       }
-      const m = BULLET.exec(ln.before);
-      if (!m) {
+      const m = parseMarker(ln.before);
+      if (!isListMarker(m)) {
         // not a list line: a new line keeps the indentation of the one above
         const indent = /^[ \t]+/.exec(ln.before);
         if (!indent) return false;
@@ -1371,12 +1536,12 @@
         return true;
       }
       e.preventDefault();
-      if (ln.before.slice(m[0].length).trim() === "" && ln.after.trim() === "") {
+      if (ln.before.slice(m.full.length).trim() === "" && ln.after.trim() === "") {
         ln.pre.deleteContents(); // empty bullet or number: Enter ends the list
         host.dispatchEvent(new Event("input", { bubbles: true }));
       } else {
         document.execCommand("insertParagraph");
-        document.execCommand("insertText", false, nextMarker(m[0]));
+        document.execCommand("insertText", false, nextMarker(m));
       }
       return true;
     }
@@ -1390,13 +1555,21 @@
         return true;
       }
       const ln = lineAtCaret(host);
+      const lines = lineInfo(host);
+      const k = ln ? lines.findIndex((l) => l.el === ln.block) : -1;
       if (e.shiftKey) {
-        const first = ln && firstText(ln.block);
-        if (!first) return true;
-        const m = /^( {1,4}|\t)/.exec(first.data);
-        if (m) first.deleteData(0, m[0].length);
-      } else if (ln && BULLET.test(ln.before + ln.after)) {
-        ln.block.insertBefore(document.createTextNode(INDENT), ln.block.firstChild); // indent the bullet
+        if (k >= 0 && retargetNumber(lines, k, -1)) {
+          // numbered line: moved out and renumbered
+        } else {
+          const first = ln && firstText(ln.block);
+          if (!first) return true;
+          const m = /^( {1,4}|\t)/.exec(first.data);
+          if (m) first.deleteData(0, m[0].length);
+        }
+      } else if (ln && isListMarker(parseMarker(ln.before + ln.after))) {
+        if (!(k >= 0 && retargetNumber(lines, k, 1))) {
+          ln.block.insertBefore(document.createTextNode(INDENT), ln.block.firstChild); // indent the bullet
+        }
       } else {
         document.execCommand("insertText", false, INDENT); // plain text: insert at the caret
         return true;
@@ -1409,17 +1582,106 @@
 
   /* ---------- events ---------- */
 
-  // Paste: an image on the clipboard (e.g. a Greenshot capture) is uploaded and inserted
-  // at the caret; anything else is pasted as plain text.
+  // ----- pasting -----
+
+  const escapeHtml = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  // Rich text from Word (or any page) is reduced to what the notes keep: bold, italic, underline and
+  // line breaks. Fonts, sizes, colours and styles are dropped. Returns null when there is no formatting
+  // worth keeping, so plain text is pasted as before.
+  function cleanPastedHtml(html) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const lines = [];
+    let cur = "";
+    const flush = () => { lines.push(cur.replace(/^(?:&nbsp;| )+|(?: )+$/g, "")); cur = ""; };
+    const SKIP = new Set(["script", "style", "head", "title", "meta", "link", "xml", "o:p", "noscript"]);
+    const BLOCK = new Set(["p", "div", "li", "ul", "ol", "tr", "table", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"]);
+    const wrap = (t, f) => {
+      if (f.b) t = "<b>" + t + "</b>";
+      if (f.i) t = "<i>" + t + "</i>";
+      if (f.u) t = "<u>" + t + "</u>";
+      return t;
+    };
+    const walk = (node, fmt) => {
+      if (node.nodeType === 3) {
+        const t = node.data.replace(/[\s\u00a0]+/g, " ");
+        if (t.trim() || cur) cur += wrap(escapeHtml(cur ? t : t.replace(/^ /, "")), fmt);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName.toLowerCase();
+      if (SKIP.has(tag)) return;
+      const f = { ...fmt };
+      const st = node.style || {};
+      const weight = st.fontWeight || "";
+      if (tag === "b" || tag === "strong" || weight === "bold" || /^[6-9]00$/.test(weight)) f.b = true;
+      if (weight === "normal" || /^[1-4]00$/.test(weight)) f.b = false;
+      if (tag === "i" || tag === "em" || st.fontStyle === "italic") f.i = true;
+      if (st.fontStyle === "normal") f.i = false;
+      if (tag === "u" || /underline/.test(st.textDecoration || st.textDecorationLine || "")) f.u = true;
+      if (tag === "br") { flush(); return; }
+      const block = BLOCK.has(tag);
+      if (block && cur) flush();
+      if (tag === "li") cur += "- ";
+      for (const c of node.childNodes) walk(c, f);
+      if (tag === "td" || tag === "th") cur += "    ";
+      if (block && cur) flush();
+    };
+    walk(doc.body, {});
+    if (cur) flush();
+    while (lines.length && !lines[0]) lines.shift();
+    while (lines.length && !lines[lines.length - 1]) lines.pop();
+    const out = lines.join("\n");
+    if (!/<(b|i|u)>/.test(out)) return null;
+    return lines.map((l, i) => (i === 0 ? l : "<div>" + (l || "<br>") + "</div>")).join("");
+  }
+
+  // A pasted YouTube link (alone) becomes a video card: a thumbnail you click to play. Nothing is
+  // loaded from YouTube until you click, and only the card is saved, never the player.
+  function youtubeOf(text) {
+    const m = /^(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})(?:[?&#]\S*)?$/.exec(text.trim());
+    if (!m) return null;
+    const t = /[?&](?:t|start)=(\d+)/.exec(text);
+    return { id: m[1], t: t ? t[1] : "" };
+  }
+
+  function videoCardHtml(v) {
+    const thumb = `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`;
+    return `<div class="yt-line"><div class="yt" contenteditable="false" data-yt="${v.id}"${v.t ? ` data-t="${v.t}"` : ""} style="background-image:url(${thumb})"><span class="yt-play">\u25B6</span></div></div><div><br></div>`;
+  }
+
+  function playVideo(card) {
+    if (card.querySelector("iframe")) return;
+    const f = document.createElement("iframe");
+    f.src = `https://www.youtube-nocookie.com/embed/${card.dataset.yt}?autoplay=1&rel=0${card.dataset.t ? "&start=" + card.dataset.t : ""}`;
+    f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+    f.allowFullscreen = true;
+    f.referrerPolicy = "strict-origin-when-cross-origin";
+    f.title = "YouTube video";
+    card.appendChild(f);
+  }
+
+  // Paste: an image on the clipboard (e.g. a Greenshot capture) is uploaded and inserted at the caret;
+  // a lone YouTube link becomes a video card; Word / web text keeps bold, italic and underline;
+  // anything else is pasted as plain text.
   function pastePlain(e) {
     const cd = e.clipboardData || window.clipboardData;
     const item = Array.from(cd.items || []).find((i) => i.kind === "file" && i.type.startsWith("image/"));
     e.preventDefault();
-    if (item && !cd.getData("text/plain")) {
+    const text = cd.getData("text/plain");
+    if (item && !text) {
       pasteImage(item.getAsFile());
       return;
     }
-    document.execCommand("insertText", false, cd.getData("text/plain"));
+    const video = youtubeOf(text);
+    if (video) {
+      document.execCommand("insertHTML", false, videoCardHtml(video));
+      return;
+    }
+    const rich = cd.getData("text/html");
+    const clean = rich ? cleanPastedHtml(rich) : null;
+    if (clean) document.execCommand("insertHTML", false, clean);
+    else document.execCommand("insertText", false, text);
   }
 
   async function pasteImage(blob) {
@@ -1465,6 +1727,11 @@
 
   // Click a linked word (in the editor or in a note) to jump to its note. Alt+click edits the word.
   canvas.addEventListener("click", (e) => {
+    const card = e.target.closest(".yt");
+    if (card) {
+      playVideo(card);
+      return;
+    }
     const w = e.target.closest(".wiki");
     if (w && !e.altKey) {
       openWiki(w.textContent.replace(/^\[\[|\]\]$/g, "").trim());
@@ -1499,6 +1766,12 @@
       save(true);
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ["KeyB", "KeyI", "KeyU"].includes(e.code) && editableHost()) {
+      e.preventDefault(); // bold / italic / underline toggle on the selection
+      document.execCommand("styleWithCSS", false, false);
+      document.execCommand({ KeyB: "bold", KeyI: "italic", KeyU: "underline" }[e.code]);
+      return;
+    }
     if (e.key === "Escape" && !historyEl.hidden) {
       closeHistory();
       return;
@@ -1523,6 +1796,8 @@
     else if (e.code === "KeyH") { e.preventDefault(); toggleFormat(HIGHLIGHT); }
     else if (e.code === "KeyR") { e.preventDefault(); toggleFormat(RED); }
     else if (e.code === "KeyZ") { e.preventDefault(); foldAtCaret(); }
+    else if (EMOJI_KEYS[e.code]) { e.preventDefault(); setLineEmoji(EMOJI_KEYS[e.code]); }
+    else if (e.code === "Digit0") { e.preventDefault(); setLineEmoji(""); }
   });
 
   // Drag empty canvas (or use the middle mouse button) to pan.

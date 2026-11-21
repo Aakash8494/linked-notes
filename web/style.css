@@ -4,9 +4,9 @@
   --text: #e8e8e8;
   --muted: #6f6f6f;
   --line: #93a4ff;
-  --border: rgba(255, 255, 255, .09);
-  --connector: rgba(150, 162, 215, .26);
-  --connector-hot: rgba(150, 162, 215, .85);
+  --border: rgba(255, 255, 255, .22);
+  --connector: rgba(74, 98, 235, .7);
+  --connector-hot: rgb(124, 146, 255);
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -118,7 +118,7 @@ button.file-caret:hover { color: var(--text); }
   pointer-events: none;
   overflow: visible;
 }
-#lines path { fill: none; stroke: var(--connector); stroke-width: 1; transition: stroke .12s; }
+#lines path { fill: none; stroke: var(--connector); stroke-width: 1.25; transition: stroke .12s; }
 #lines path.hot { stroke: var(--connector-hot); }
 
 /* A note is just another node of text, styled like the root. */
@@ -206,7 +206,15 @@ button.file-caret:hover { color: var(--text); }
 
 /* dividers in the file list */
 .divider { display: flex; align-items: center; height: 14px; cursor: pointer; border-radius: 3px; }
-.divider .divider-line { flex: 1; height: 1px; background: #232323; margin: 0 6px 0 22px; }
+.divider .divider-line { flex: 1; height: 2px; border-radius: 1px; background: #2f3a78; margin: 0 6px 0 22px; }
 .divider.space { height: 20px; }
 .divider.space .divider-line { background: transparent; }
-.divider:hover .divider-line { background: #343434; }
+.divider:hover .divider-line { background: #4a5bd0; }
+
+/* text styles and video cards */
+#editor b, .box-body b { font-weight: 700; }
+#editor i, .box-body i { font-style: italic; }
+#editor u, .box-body u { text-decoration: underline; text-underline-offset: 2px; }
+.yt { position: relative; width: 100%; max-width: 100%; aspect-ratio: 16 / 9; margin: 4px 0; border-radius: 4px; background: #111 center / cover no-repeat; cursor: pointer; user-select: none; }
+.yt-play { position: absolute; inset: 0; display: grid; place-items: center; font-size: 34px; color: #fff; text-shadow: 0 2px 10px #000; }
+.yt iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 4px; }

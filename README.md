@@ -66,7 +66,15 @@ The ↺ button at the top of the file panel opens the History panel: each versio
 ## Layout
 
 - Each column is 1x, 2x or 3x wide. Hover the strip at the top of a column and pick a width. The root text defaults to 2x, notes to 1x. The choice is saved with the file.
-- The root text is drawn as Python-style blocks with a light border: a title line plus the lines indented under it, or one paragraph of plain lines. Each note has a light outline too. The arrow on a title folds its block; Shift+click also folds or unfolds every line inside it. Notes linked from hidden text hide with it.
+- The root text is drawn in light-bordered boxes. A new box starts only after a run of two or more blank lines (three Enters); a single blank line or a change of indentation stays inside the same box. Each note has a light outline too. Borders are a neutral grey; the lines that link a word to its note are a darker blue so the two are easy to tell apart. The arrow on a title folds its block; Shift+click also folds or unfolds every line inside it. Notes linked from hidden text hide with it.
 - Wrapped lines hang under the start of their text (the indent, and after the marker on list lines).
 - Enter keeps the indent on indented lines: the first two Enters on an empty indented line keep it, the third drops back to no indent.
 - Alt+H and Alt+R toggle: pressing again on highlighted or red text removes it.
+
+## Editing extras
+
+- **Numbered sub-lists:** Tab on a numbered line indents it and changes the style for the new depth: `1.` then `i.` then `a.` and round again. It continues the numbers of the previous item at that depth, or starts again at 1 / i / a. Shift+Tab goes back out and renumbers. Enter continues with the next number. Works on several selected lines too.
+- **Emoji bullets:** `Alt+1` to `Alt+9` put an emoji after the list marker (or at the start of a plain line): ⭐ ❤️ ✅ ❓ ❗ 💡 🔥 ⚠️ 📌. The same shortcut again removes it, another one replaces it, `Alt+0` removes it. Enter continues the list with the same bullet and emoji. Change the table `EMOJI_KEYS` in `web/app.js` to use other emoji.
+- **Paste from Word or a web page** keeps bold, italic and underline (fonts, sizes and colours are dropped); list items become `- ` lines. Text with no formatting is pasted as plain text. `Cmd/Ctrl+B`, `I` and `U` toggle bold, italic and underline, so you can also remove them again.
+- **YouTube:** paste a YouTube link (alone, as the whole clipboard) and it becomes a video card with the thumbnail. Click it to play it inside the note. Nothing is loaded from YouTube until you click, and only the card is saved, not the player. It needs an internet connection.
+- **Autosave:** your text is saved 0.4 s after you stop typing, at most 3 s after your first unsaved change even if you never pause, immediately when you switch tabs or windows, and with a keep-alive request when the page closes. If a save fails it retries every 5 s. The status in the bottom left shows Unsaved / Saved. Versions (for getting back deleted text) are separate, see above.

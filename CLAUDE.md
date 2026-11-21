@@ -42,7 +42,7 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 ## Layout rules added later
 - `cols` ({col: 1|2}) saved with the file: column width multipliers (root default 2, notes 1). Strips at the top of each column (`#colctl`) switch them.
 - Every text box keeps all lines as `<div>`s (`ensureFirstLineDiv` wraps the loose first line, skipped during IME composition). Wrapped lines hang via per-line padding-left + negative text-indent measured from the indent/marker (`applyHang`).
-- Root blocks: `blocksOf(lineInfo(editor))` (Python-style: title + deeper-indented lines, or a paragraph of plain lines); borders are overlay divs in `#blocks`. Notes get a CSS outline. Shift+click on a fold arrow folds/unfolds the whole subtree (`toggleFold(..., deep)`).
+- Root boxes: `blocksOf(lineInfo(editor))` groups lines until a run of >=2 blank lines (three Enters); indentation does not split boxes (it only drives folding); borders are overlay divs in `#blocks`. Notes get a CSS outline. Shift+click on a fold arrow folds/unfolds the whole subtree (`toggleFold(..., deep)`).
 - Enter on empty indented lines: 1st and 2nd keep the indent, the 3rd falls back to the browser default (no indent). Alt+H / Alt+R decide on/off from the computed style of the selected text (`toggleFormat`).
 
 ## Running and distribution
@@ -53,3 +53,11 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 ## File tree dividers
 - A divider is an item in `notes/index.json` / `PUT /api/tree` with `type: "divider"` and `style: "line"|"space"` (id = 8 hex chars made by the client). It has no file. Dividers are created by naming them in the tree PUT and deleted by leaving them out; they cannot be parents (`fixParents`), dropping on a divider's middle means "after".
 - Column widths are 1x / 2x / 3x (`cols`).
+
+## Later additions (client)
+- Markers: `parseMarker` reads bullets, numbers, roman (depth 1) and letter (depth 2) markers plus an optional emoji; `nextMarker` builds the continuation; `retargetNumber` converts the marker style/number on Tab / Shift+Tab (also used by `indentSelection`). `EMOJI_KEYS` = Alt+digit shortcuts (`setLineEmoji`). Wrapped-line hang uses `prefixOf`.
+- Connectors start at the end of the LAST line of the linked text and enter the note's first line. Colors: `--border` (neutral grey) vs `--connector` (blue).
+- Paste (`pastePlain`): image -> upload; lone YouTube URL -> `.yt` card (`youtubeOf`, `videoCardHtml`, `playVideo`; `payload()` strips iframes before saving); Word/web HTML -> `cleanPastedHtml` (keeps b/i/u only) else plain text. Cmd/Ctrl+B/I/U use `execCommand`.
+- Autosave: `scheduleSave` (0.4 s debounce + 3 s max wait), `payload()`, flush on visibilitychange/blur, keepalive PUT on pagehide, beforeunload prompt only if dirty, retry after failure.
+- Server `markupText` turns a video card into "[video]" so it counts as text for versions.
+- Not built yet (needs design): links between concepts on different pages; a spreadsheet-style file template.

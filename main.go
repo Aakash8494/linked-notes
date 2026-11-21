@@ -221,11 +221,13 @@ func (s *store) list() []listItem {
 var (
 	breakRe = regexp.MustCompile(`(?i)</div>|<br\s*/?>`)
 	imgRe   = regexp.MustCompile(`(?i)<img\b[^>]*>`)
+	ytRe    = regexp.MustCompile(`(?i)<div\b[^>]*\bdata-yt="[\w-]{11}"[^>]*>`)
 	verRe   = regexp.MustCompile(`^(\d{8}-\d{6}\.\d{3})(?:-(auto|delete|manual|restore|trash))?\.json$`)
 	nlRe    = regexp.MustCompile(`\n{3,}`)
 )
 
 func markupText(m string) string {
+	m = ytRe.ReplaceAllString(m, "[video]")
 	m = imgRe.ReplaceAllString(m, "[image]")
 	m = breakRe.ReplaceAllString(m, "\n")
 	m = tagRe.ReplaceAllString(m, "")
