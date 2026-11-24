@@ -7,7 +7,7 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 - `web/index.html`, `web/style.css`, `web/app.js` (single IIFE).
 
 ## Data model
-- `html`: the editor's `innerHTML` (contenteditable div, plain-text paste).
+- `roots`: `[{id, html}]` the root boxes in order (column 0); `html` is only read from files saved before root boxes and then split by `splitRootHtml` / `blocksOf` (>=2 blank lines) on open.
 - `boxes`: `{ id: { col, off, html } }` (`y` is derived). Notes are contenteditable too and can contain links (any depth). Layout is columns: the root text is column 0 and is 2*COL wide; a note is in column N when it hangs N links deep (derived from the DOM in `layout()`), COL wide, with a GAP between columns. Notes drag vertically only. A note's position is derived in `layout()`: ideal = top of the line box where its linked text starts (first line for multi-line links), plus `off` (how far the user dragged it, never above the note above). Per column, notes keep their words' order and are pushed down so they never overlap; columns are settled left to right. Notes follow their text when lines are added or removed. Older saves with absolute `y` are re-aligned once on open (`off` = 0).
 - A link is `<span class="link" data-id="ID">`; the note with the same id is its box. `[[name]]` file links are `<span class="wiki">[[name]]</span>`, matched to files by name (case-insensitive).
 
@@ -43,7 +43,7 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 - `cols` ({col: 1|2}) saved with the file: column width multipliers (root default 2, notes 1). Strips at the top of each column (`#colctl`) switch them.
 - Every text box keeps all lines as `<div>`s (`ensureFirstLineDiv` wraps the loose first line, skipped during IME composition). Wrapped lines hang via per-line padding-left + negative text-indent measured from the indent/marker (`applyHang`).
 - Root boxes: `blocksOf(lineInfo(editor))` groups lines until a run of >=2 blank lines (three Enters); indentation does not split boxes (it only drives folding); borders are overlay divs in `#blocks`. Notes get a CSS outline. Shift+click on a fold arrow folds/unfolds the whole subtree (`toggleFold(..., deep)`).
-- Enter on empty indented lines: 1st and 2nd keep the indent, the 3rd falls back to the browser default (no indent). Alt+H / Alt+R decide on/off from the computed style of the selected text (`toggleFormat`).
+- Enter on indented lines always keeps the indent (no fallback after N Enters); Shift+Tab goes back out. Enter on an empty list item removes only the marker/emoji and keeps the indent. Alt+H / Alt+R decide on/off from the computed style of the selected text (`toggleFormat`).
 
 ## Running and distribution
 - `main.go` is the whole server and also the launcher: opens the browser (`-open=false` to skip, `-app` for a Chrome/Edge/Brave/Chromium `--app=` window), falls back to the next free port unless `-addr` was given, and if a linked-notes server already answers `/api/ping` on the default address it only opens that one (two servers on one `notes/` folder would clobber each other).
@@ -60,4 +60,20 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 - Paste (`pastePlain`): image -> upload; lone YouTube URL -> `.yt` card (`youtubeOf`, `videoCardHtml`, `playVideo`; `payload()` strips iframes before saving); Word/web HTML -> `cleanPastedHtml` (keeps b/i/u only) else plain text. Cmd/Ctrl+B/I/U use `execCommand`.
 - Autosave: `scheduleSave` (0.4 s debounce + 3 s max wait), `payload()`, flush on visibilitychange/blur, keepalive PUT on pagehide, beforeunload prompt only if dirty, retry after failure.
 - Server `markupText` turns a video card into "[video]" so it counts as text for versions.
-- Not built yet (needs design): links between concepts on different pages; a spreadsheet-style file template.
+- On hold (discuss later): links between concepts on different pages (the idea: paired passage links across files).
+
+## Sheets
+- A sheet file is JSON `{name, type:"sheet", sheet:{rows, cols, cells:{"r:c": html}, links:[{id, a:{cell}, b:{cell, whole}}], colMult:{c:1|2|3}}}`; created with `POST /api/files {kind:"sheet"}`; the file list returns `kind:"sheet"`. `openFile` branches on `data.type` (`showSheet` / `hideSheet`, `body.sheet-mode` hides the notes canvas; `redraw()` only redraws links in sheet mode; `payload()` returns the sheet).
+- Links are text-to-text: `<span class="slink" data-l="ID" data-end="a|b">` in the cells plus a record in `sheet.links`; `b.whole` links to a whole cell. `sheetLink()` (Alt+L) starts / finishes / removes (inside an existing link); `pruneLinks()` drops records and spans that lost an end; lines are Bezier paths in `#sheet-lines`. Grid keys: Tab, Enter (down, adds a row), Shift+Enter newline; TSV paste fills cells. Rows/cols are append-only so addresses (and links) never shift.
+- Server `docText` includes sheet cells as "B3<TAB>text" lines, so versions, deletion protection and History work for sheets; `readMeta` supplies `kind`.
+
+## Small behaviours worth knowing
+- `retargetNumber` puts the caret back after the new marker (replaceData would send it to offset 0 when it sat at the end of the old marker, e.g. an empty "2. " item).
+- `cutLine`: Cmd/Ctrl+X with a collapsed selection removes the whole line through `execCommand("delete")` (undoable) and writes line+"\n" to the clipboard (`navigator.clipboard.writeText`, textarea fallback); folded lines include their hidden children.
+- Paste of multi-line plain text goes through `plainToHtml` (first line inline, others `<div>` lines) so newlines are never lost; `cleanPastedHtml` keeps empty paragraphs as blank lines.
+
+## Root boxes (replaces the single #editor)
+- There is no `#editor` element. A root box is an entry in `boxes` with `root: true` and `col: 0`, rendered by `renderBox` like a note (strip, ×, `.box-body`), ordered by `rootOrder` and stacked by `layout()` (`ROOT_GAP`, canvas padding is the top/left origin). Notes anchored inside a root box are column 1 (`depthOf`: root = 0).
+- `payload()` saves `roots` (in order) + notes only; `html` is "". Server `docText` and backlinks read `roots` too.
+- Reorder: `startRootDrag` (live gap via `rootDrag`, lands where the middle is; `syncRootDom` keeps DOM order = visual order for Tab). New boxes: `newRoot` / `addRootBox`; third Enter at the end of a root box (two trailing blank lines) -> new box (in `handleListKeys`); `+` strips in `#addbox` (`renderAddStrips`). Delete: `removeBox` (cascades to notes linked from it, undoable, keeps one empty root).
+- The old `#blocks` overlay and `renderBlocks` are gone; `blocksOf` is only used for migration.

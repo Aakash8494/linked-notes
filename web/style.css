@@ -23,11 +23,11 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font-family: 
   padding: 12px 12px 8px 14px; color: var(--muted);
 }
 .sidebar-tools { display: flex; gap: 2px; }
-#history-btn, #new-file {
+#history-btn, #new-sheet, #new-file {
   background: none; border: 0; color: var(--muted);
   font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px;
 }
-#history-btn:hover, #history-btn:focus-visible, #new-file:hover, #new-file:focus-visible { color: var(--text); }
+#history-btn:hover, #history-btn:focus-visible, #new-sheet:hover, #new-sheet:focus-visible, #new-file:hover, #new-file:focus-visible { color: var(--text); }
 #files { list-style: none; margin: 0; padding: 0 6px; overflow-y: auto; flex: 1; }
 .file { display: flex; align-items: center; border-radius: 3px; }
 .file.dragging, .divider.dragging { opacity: .4; }
@@ -68,7 +68,7 @@ button.file-caret:hover { color: var(--text); }
   margin-left: 220px;
   position: relative;
   min-height: 100vh;
-  padding: 40px 0 120px 48px;
+  padding: 64px 0 120px 48px;
 }
 #canvas { cursor: grab; }
 #canvas.panning, #canvas.panning * { cursor: grabbing !important; user-select: none; }
@@ -194,7 +194,7 @@ button.file-caret:hover { color: var(--text); }
 /* blocks and column controls */
 #blocks, #colctl { position: absolute; inset: 0; pointer-events: none; }
 .block-box { position: absolute; border: 1px solid var(--border); border-radius: 4px; }
-.col-ctl { position: absolute; top: 6px; height: 26px; display: flex; justify-content: center; pointer-events: auto; }
+.col-ctl { position: absolute; top: 6px; height: 20px; display: flex; justify-content: center; pointer-events: auto; }
 .col-pill {
   display: flex; gap: 2px; align-self: flex-start; height: 20px; padding: 1px 3px;
   background: #0b0b0b; border: 1px solid #222; border-radius: 10px;
@@ -218,3 +218,39 @@ button.file-caret:hover { color: var(--text); }
 .yt { position: relative; width: 100%; max-width: 100%; aspect-ratio: 16 / 9; margin: 4px 0; border-radius: 4px; background: #111 center / cover no-repeat; cursor: pointer; user-select: none; }
 .yt-play { position: absolute; inset: 0; display: grid; place-items: center; font-size: 34px; color: #fff; text-shadow: 0 2px 10px #000; }
 .yt iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 4px; }
+
+/* sheets */
+body.sheet-mode #editor, body.sheet-mode #blocks, body.sheet-mode #lines,
+body.sheet-mode #folds, body.sheet-mode #colctl, body.sheet-mode #boxes { display: none; }
+#sheet[hidden] { display: none; }
+#sheet { padding-right: 24px; }
+#sheet-bar { display: flex; align-items: center; gap: 8px; margin: -12px 0 12px; font-size: 12px; }
+#sheet-bar button { background: #111; color: var(--text); border: 1px solid #262626; border-radius: 3px; padding: 4px 9px; font: 12px var(--font); cursor: pointer; }
+#sheet-bar button:hover { border-color: var(--line); }
+#sheet-hint { color: var(--muted); }
+#sheet-wrap { position: relative; display: inline-block; min-width: 100%; }
+#sheet-grid { display: grid; width: max-content; border-top: 1px solid #1f1f1f; border-left: 1px solid #1f1f1f; }
+#sheet-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+#sheet-lines path { fill: none; stroke: var(--connector); stroke-width: 1.25; transition: stroke .12s; }
+#sheet-lines path.hot { stroke: var(--connector-hot); }
+.hdr { background: #070707; color: var(--muted); font-size: 11px; display: flex; align-items: center; justify-content: center; border-right: 1px solid #1f1f1f; border-bottom: 1px solid #1f1f1f; position: relative; min-height: 26px; user-select: none; }
+.hdr.colh .col-pill { position: absolute; right: 3px; top: 2px; }
+.hdr.colh:hover .col-pill { opacity: 1; }
+.cell { min-height: 30px; padding: 5px 8px; border-right: 1px solid #1f1f1f; border-bottom: 1px solid #1f1f1f; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; caret-color: var(--text); }
+.cell:focus { background: #0b0b14; box-shadow: inset 0 0 0 1px var(--line); }
+.cell.linked-cell { box-shadow: inset 0 0 0 1px var(--connector); }
+.cell.flash, .slink.flash { animation: flashlink 1.2s ease-out; }
+.slink { text-decoration: underline; text-decoration-color: var(--connector-hot); text-decoration-thickness: 1.5px; text-underline-offset: 2px; cursor: pointer; }
+.slink.pending { background: rgba(74, 98, 235, .3); border-radius: 2px; }
+@keyframes flashlink { 0% { background: rgba(124, 146, 255, .55); } 100% { background: transparent; } }
+
+/* root boxes */
+.box.root .box-body.is-empty::before { content: "Type here. Select text: Alt+L link, Alt+H highlight, Alt+R red."; }
+.box.dragging { z-index: 6; opacity: .92; box-shadow: 0 8px 24px rgba(0, 0, 0, .6); background: #050505; }
+#addbox { position: absolute; inset: 0; pointer-events: none; }
+.add-strip { position: absolute; height: 14px; display: flex; justify-content: center; align-items: center; pointer-events: auto; }
+.add-strip button { opacity: 0; background: #0b0b0b; color: var(--muted); border: 1px solid #262626; border-radius: 7px; width: 22px; height: 14px; line-height: 10px; font: 13px var(--font); cursor: pointer; padding: 0; transition: opacity .12s; }
+.add-strip:hover button, .add-strip button:focus-visible { opacity: 1; }
+.add-strip button:hover { color: var(--text); border-color: var(--line); }
+body.sheet-mode #addbox { display: none; }
+body.sheet-mode #canvas { padding-top: 40px; }

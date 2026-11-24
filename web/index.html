@@ -12,6 +12,7 @@
     <span>Files</span>
     <span class="sidebar-tools">
       <button id="history-btn" type="button" title="Version history" aria-label="Version history">↺</button>
+      <button id="new-sheet" type="button" title="New sheet (grid of cells)" aria-label="New sheet">⊞</button>
       <button id="new-file" type="button" title="New file" aria-label="New file">+</button>
     </span>
   </div>
@@ -22,12 +23,22 @@
   </div>
 </aside>
 <div id="canvas">
-  <div id="editor" contenteditable="true" spellcheck="false" aria-label="Notes"></div>
-  <div id="blocks"></div>
   <svg id="lines" aria-hidden="true"></svg>
   <div id="folds"></div>
   <div id="colctl"></div>
+  <div id="addbox"></div>
   <div id="boxes"></div>
+  <div id="sheet" hidden>
+    <div id="sheet-bar">
+      <button id="sheet-add-row" type="button">+ Row</button>
+      <button id="sheet-add-col" type="button">+ Column</button>
+      <span id="sheet-hint">Link text to text: select text, Alt+L, then select text in another cell (or click a cell) and press Alt+L again. Alt+L on a link removes it. Esc cancels.</span>
+    </div>
+    <div id="sheet-wrap">
+      <div id="sheet-grid"></div>
+      <svg id="sheet-lines" aria-hidden="true"></svg>
+    </div>
+  </div>
 </div>
 <button id="link-btn" type="button" hidden>Link selection</button>
 <div id="status" role="status"></div>

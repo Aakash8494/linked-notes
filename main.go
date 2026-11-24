@@ -65,6 +65,7 @@ type listItem struct {
 	Collapsed bool   `json:"collapsed"`
 	Type      string `json:"type,omitempty"`
 	Style     string `json:"style,omitempty"`
+	Kind      string `json:"kind,omitempty"` // "sheet" for a spreadsheet-style file; empty for notes
 }
 
 type indexEntry struct {
@@ -105,19 +106,28 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-func (s *store) readName(id string) string {
+func (s *store) readMeta(id string) (name, kind string) {
 	b, err := os.ReadFile(s.path(id))
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	var meta struct {
 		Name string `json:"name"`
+		Type string `json:"type"`
 	}
 	json.Unmarshal(b, &meta)
 	if meta.Name == "" {
-		return "Untitled"
+		meta.Name = "Untitled"
 	}
-	return meta.Name
+	if meta.Type != "sheet" {
+		meta.Type = ""
+	}
+	return meta.Name, meta.Type
+}
+
+func (s *store) readName(id string) string {
+	name, _ := s.readMeta(id)
+	return name
 }
 
 func (s *store) loadIndex() []indexEntry {
@@ -172,6 +182,7 @@ func fixParents(items []listItem) {
 // or from an older version) are appended at the top level, sorted by name.
 func (s *store) list() []listItem {
 	names := map[string]string{}
+	kinds := map[string]string{}
 	var ids []string
 	entries, _ := os.ReadDir(s.dir)
 	for _, e := range entries {
@@ -182,7 +193,7 @@ func (s *store) list() []listItem {
 		if !idRe.MatchString(id) {
 			continue
 		}
-		names[id] = s.readName(id)
+		names[id], kinds[id] = s.readMeta(id)
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool {
@@ -207,11 +218,11 @@ func (s *store) list() []listItem {
 			continue
 		}
 		seen[e.ID] = true
-		items = append(items, listItem{ID: e.ID, Name: name, Parent: e.Parent, Collapsed: e.Collapsed})
+		items = append(items, listItem{ID: e.ID, Name: name, Parent: e.Parent, Collapsed: e.Collapsed, Kind: kinds[e.ID]})
 	}
 	for _, id := range ids {
 		if !seen[id] {
-			items = append(items, listItem{ID: id, Name: names[id]})
+			items = append(items, listItem{ID: id, Name: names[id], Kind: kinds[id]})
 		}
 	}
 	fixParents(items)
@@ -240,14 +251,26 @@ func markupText(m string) string {
 func docText(raw []byte) string {
 	var doc struct {
 		HTML  string `json:"html"`
+		Roots []struct {
+			HTML string `json:"html"`
+		} `json:"roots"`
 		Boxes map[string]struct {
 			HTML string `json:"html"`
 		} `json:"boxes"`
+		Sheet struct {
+			Cells map[string]string `json:"cells"`
+		} `json:"sheet"`
 	}
 	if json.Unmarshal(raw, &doc) != nil {
 		return ""
 	}
 	text := markupText(doc.HTML)
+	for _, r := range doc.Roots { // the root boxes, top to bottom
+		if text != "" {
+			text += "\n\n"
+		}
+		text += markupText(r.HTML)
+	}
 	ids := make([]string, 0, len(doc.Boxes))
 	for id := range doc.Boxes {
 		ids = append(ids, id)
@@ -256,7 +279,54 @@ func docText(raw []byte) string {
 	for _, id := range ids {
 		text += "\n\n--- note ---\n" + markupText(doc.Boxes[id].HTML)
 	}
-	return text
+	return text + sheetText(doc.Sheet.Cells)
+}
+
+var cellKeyRe = regexp.MustCompile(`^(\d+):(\d+)$`)
+
+func colLetters(c int) string {
+	out := ""
+	for c++; c > 0; c = (c - 1) / 26 {
+		out = string(rune('A'+(c-1)%26)) + out
+	}
+	return out
+}
+
+// sheetText lists the non-empty cells of a spreadsheet file as "B3<TAB>text", row by row.
+func sheetText(cells map[string]string) string {
+	type cell struct {
+		r, c int
+		text string
+	}
+	var list []cell
+	for k, h := range cells {
+		m := cellKeyRe.FindStringSubmatch(k)
+		if m == nil {
+			continue
+		}
+		t := strings.TrimSpace(markupText(h))
+		if t == "" {
+			continue
+		}
+		r, _ := strconv.Atoi(m[1])
+		c, _ := strconv.Atoi(m[2])
+		list = append(list, cell{r, c, t})
+	}
+	if len(list) == 0 {
+		return ""
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].r != list[j].r {
+			return list[i].r < list[j].r
+		}
+		return list[i].c < list[j].c
+	})
+	var b strings.Builder
+	b.WriteString("\n\n--- sheet ---\n")
+	for _, x := range list {
+		b.WriteString(colLetters(x.c) + strconv.Itoa(x.r+1) + "\t" + x.text + "\n")
+	}
+	return b.String()
 }
 
 // diffMid trims the common start and end of a and b and returns what is left of each:
@@ -504,6 +574,7 @@ func (s *store) collection(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Name   string `json:"name"`
 			Parent string `json:"parent"`
+			Kind   string `json:"kind"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -514,13 +585,19 @@ func (s *store) collection(w http.ResponseWriter, r *http.Request) {
 			name = "Untitled"
 		}
 		id := newID()
-		b, _ := json.Marshal(map[string]any{"name": name, "html": "", "boxes": map[string]any{}})
+		fresh := map[string]any{"name": name, "html": "", "boxes": map[string]any{}}
+		if in.Kind == "sheet" {
+			fresh = map[string]any{"name": name, "type": "sheet", "sheet": map[string]any{
+				"rows": 30, "cols": 10, "cells": map[string]any{}, "links": []any{}, "colMult": map[string]any{},
+			}}
+		}
+		b, _ := json.Marshal(fresh)
 		if err := writeAtomic(s.path(id), b); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		items := s.list() // the new file is last
-		created := listItem{ID: id, Name: name}
+		created := listItem{ID: id, Name: name, Kind: in.Kind}
 		for i := range items {
 			if items[i].ID == id {
 				items[i].Parent = in.Parent
@@ -724,6 +801,9 @@ func (s *store) backlinks(id string) []listItem {
 		}
 		var doc struct {
 			HTML  string `json:"html"`
+			Roots []struct {
+				HTML string `json:"html"`
+			} `json:"roots"`
 			Boxes map[string]struct {
 				HTML string `json:"html"`
 			} `json:"boxes"`
@@ -732,6 +812,12 @@ func (s *store) backlinks(id string) []listItem {
 			continue
 		}
 		found := hasLink(doc.HTML, needle)
+		for _, r := range doc.Roots {
+			if found {
+				break
+			}
+			found = hasLink(r.HTML, needle)
+		}
 		for _, box := range doc.Boxes {
 			if found {
 				break

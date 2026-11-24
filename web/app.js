@@ -1,6 +1,5 @@
 (() => {
   const canvas = document.getElementById("canvas");
-  const editor = document.getElementById("editor");
   const svg = document.getElementById("lines");
   const boxesEl = document.getElementById("boxes");
   const linkBtn = document.getElementById("link-btn");
@@ -9,6 +8,7 @@
 
   // boxes: id -> { x, y, html }  (x/y relative to the canvas)
   let boxes = {};
+  let rootOrder = []; // ids of the root boxes (column 0), top to bottom; they are entries of `boxes` with root: true
   let cols = {}; // column width choices: { "0": 2, "1": 1, ... } (1x or 2x)
   let saveTimer = null;
 
@@ -68,10 +68,12 @@
 
   // What gets saved. A video that is playing is saved as its card again (the player is not kept).
   function payload() {
+    if (sheet) return { name: current.name, type: "sheet", sheet };
     const strip = (h) => h.replace(/<iframe[\s\S]*?<\/iframe>/gi, "");
     const bx = {};
-    for (const [id, b] of Object.entries(boxes)) bx[id] = { ...b, html: strip(b.html || "") };
-    return { name: current.name, html: strip(editor.innerHTML), boxes: bx, cols };
+    for (const [id, b] of Object.entries(boxes)) if (!b.root) bx[id] = { ...b, html: strip(b.html || "") };
+    const roots = rootOrder.filter((id) => boxes[id]).map((id) => ({ id, html: strip(boxes[id].html || "") }));
+    return { name: current.name, html: "", roots, boxes: bx, cols };
   }
 
   // manual = Cmd/Ctrl+S: also asks the server for a version of this exact text (it makes none
@@ -145,11 +147,38 @@
 
     undoStack.length = 0;
     deletionIsLatest = false;
-    editor.innerHTML = data.html || "";
-    boxes = data.boxes || {};
+    if (data.type === "sheet") {
+      boxes = {};
+      rootOrder = [];
+      cols = {};
+      boxesEl.replaceChildren();
+      showSheet(data.sheet || {});
+      window.scrollTo(0, 0);
+      renderFiles();
+      loadBacklinks();
+      statusEl.textContent = "";
+      return;
+    }
+    hideSheet();
     cols = data.cols || {};
+    boxes = {};
+    rootOrder = [];
+    // files from before root boxes kept the root text in one piece (`html`): split it into boxes at
+    // runs of two or more blank lines. The linked-word ids stay the same, so every link keeps working.
+    const migrated = !data.roots;
+    for (const r of data.roots || (data.html ? splitRootHtml(data.html) : [])) {
+      boxes[r.id] = { root: true, col: 0, off: 0, html: r.html };
+      rootOrder.push(r.id);
+    }
+    for (const [bid, b] of Object.entries(data.boxes || {})) boxes[bid] = b;
+    if (!rootOrder.length) {
+      const rid = newId(); // an empty file still gets one box to type in
+      boxes[rid] = { root: true, col: 0, off: 0, html: "" };
+      rootOrder.push(rid);
+    }
     boxesEl.replaceChildren();
-    for (const bid of Object.keys(boxes)) renderBox(bid);
+    for (const rid of rootOrder) renderBox(rid);
+    for (const bid of Object.keys(boxes)) if (!boxes[bid].root) renderBox(bid);
     canvas.querySelectorAll(".link").forEach((a) => {
       if (!boxes[a.dataset.id]) unwrap(a);
     });
@@ -162,7 +191,7 @@
       }
     }
     redraw();
-    if (realigned) scheduleSave();
+    if (realigned || (migrated && data.html)) scheduleSave();
     window.scrollTo(0, 0);
     renderFiles();
     loadBacklinks();
@@ -227,8 +256,8 @@
     const name = document.createElement("button");
     name.className = "file-name";
     name.type = "button";
-    name.textContent = f.name;
-    name.title = f.name;
+    name.textContent = (f.kind === "sheet" ? "\u229E " : "") + f.name;
+    name.title = f.name + (f.kind === "sheet" ? " (sheet)" : "");
     name.addEventListener("click", () => {
       if (!current || f.id !== current.id) openFile(f.id);
     });
@@ -354,14 +383,19 @@
     if (name) await createFile(name);
   }
 
+  async function newSheet() {
+    const name = (prompt("Sheet name", "Sheet") || "").trim();
+    if (name) await createFile(name, "", "sheet");
+  }
+
   async function addChild(f) {
     const name = (prompt(`New file inside "${f.name}"`, "Untitled") || "").trim();
     if (name) await createFile(name, f.id);
   }
 
-  async function createFile(name, parent = "") {
+  async function createFile(name, parent = "", kind = "") {
     try {
-      const f = await api("/api/files", withBody("POST", { name, parent }));
+      const f = await api("/api/files", withBody("POST", { name, parent, kind }));
       f.parent = f.parent || "";
       files.push(f);
       const p = byId(f.parent);
@@ -473,6 +507,7 @@
   }
 
   document.getElementById("new-file").addEventListener("click", newFile);
+  document.getElementById("new-sheet").addEventListener("click", newSheet);
 
   /* ---------- history ---------- */
 
@@ -631,7 +666,7 @@
   function renderBox(id) {
     const b = boxes[id];
     const el = document.createElement("div");
-    el.className = "box";
+    el.className = "box" + (b.root ? " root" : "");
     el.dataset.id = id;
     el.addEventListener("mouseenter", () => setHot(id, true));
     el.addEventListener("focusin", () => setHot(id, true));
@@ -645,14 +680,14 @@
     const del = document.createElement("button");
     del.className = "box-del";
     del.type = "button";
-    del.title = "Delete note";
-    del.setAttribute("aria-label", "Delete note");
+    del.title = b.root ? "Delete this box" : "Delete note";
+    del.setAttribute("aria-label", del.title);
     del.textContent = "×";
     bar.append(label, del);
 
     const body = document.createElement("div");
     body.className = "box-body";
-    body.contentEditable = "true";
+    body.setAttribute("contenteditable", "true");
     body.spellcheck = false;
     // older saves stored plain text in `text`
     body.innerHTML = b.html != null ? b.html : esc(b.text || "");
@@ -672,7 +707,7 @@
       pushUndo();
       removeBox(id);
     });
-    bar.addEventListener("pointerdown", (e) => startDrag(e, id, el, bar));
+    bar.addEventListener("pointerdown", (e) => (b.root ? startRootDrag(e, id, el, bar) : startDrag(e, id, el, bar)));
   }
 
   /* ---------- undo for deleted notes ---------- */
@@ -684,7 +719,7 @@
 
   function pushUndo() {
     undoStack.push({
-      html: editor.innerHTML,
+      order: rootOrder.slice(),
       boxes: JSON.parse(JSON.stringify(boxes)),
     });
     if (undoStack.length > 50) undoStack.shift();
@@ -694,10 +729,11 @@
   function undoDelete() {
     const snap = undoStack.pop();
     if (!snap) return;
-    editor.innerHTML = snap.html;
     boxes = snap.boxes;
+    rootOrder = snap.order;
     boxesEl.replaceChildren();
-    for (const id of Object.keys(boxes)) renderBox(id);
+    for (const id of rootOrder) renderBox(id);
+    for (const id of Object.keys(boxes)) if (!boxes[id].root) renderBox(id);
     redraw();
     scheduleSave();
     if (!undoStack.length) deletionIsLatest = false;
@@ -715,11 +751,52 @@
       const owner = host && host.closest(".box");
       if (owner && boxes[owner.dataset.id]) boxes[owner.dataset.id].html = host.innerHTML;
     }
+    rootOrder = rootOrder.filter((x) => x !== id);
     delete boxes[id];
+    if (!rootOrder.length) newRoot(0, ""); // there is always at least one root box
     if (!silent) {
       redraw();
       scheduleSave();
     }
+  }
+
+  // Create a root box at position `index` (no redraw); addRootBox also focuses it and saves.
+  function newRoot(index, html) {
+    const id = newId();
+    boxes[id] = { root: true, col: 0, off: 0, html };
+    rootOrder.splice(index, 0, id);
+    renderBox(id);
+    syncRootDom();
+    return id;
+  }
+
+  // keep the root boxes in the page in the same order as on screen, so Tab goes top to bottom
+  function syncRootDom() {
+    const els = rootOrder.map(boxEl).filter(Boolean);
+    if (els.every((el, i) => el === boxesEl.querySelectorAll(".box.root")[i])) return;
+    const focused = document.activeElement;
+    let anchorEl = boxesEl.firstChild;
+    els.forEach((el) => {
+      if (el !== anchorEl) boxesEl.insertBefore(el, anchorEl);
+      else anchorEl = anchorEl.nextSibling;
+    });
+    if (focused && focused !== document.activeElement && focused.isConnected) focused.focus();
+  }
+
+  function addRootBox(index, html = "") {
+    const id = newRoot(index, html);
+    redraw();
+    focusBox(id);
+    scheduleSave();
+    return id;
+  }
+
+  // Break old single-piece root text into root boxes (blocks separated by two or more blank lines).
+  function splitRootHtml(html) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    ensureFirstLineDiv(tmp, true);
+    return blocksOf(lineInfo(tmp)).map((blk) => ({ id: newId(), html: blk.map((l) => l.el.outerHTML).join("") }));
   }
 
   // Repairs link spans after an edit. Pressing Enter at the end of a link makes the
@@ -752,6 +829,51 @@
     const a = anchor(id);
     if (b) b.classList.add("active");
     if (a) a.classList.add("active");
+  }
+
+  // Drag a root box up or down: the others make room live; it lands where its middle is.
+  function startRootDrag(e, id, el, bar) {
+    if (e.target.closest(".box-del")) return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    const startY = e.clientY;
+    const startTop = el.offsetTop;
+    const h = el.offsetHeight;
+    rootDrag = { id, top: startTop, h, index: rootOrder.indexOf(id) };
+    el.classList.add("dragging");
+    setActive(id);
+
+    const move = (ev) => {
+      rootDrag.top = Math.max(0, startTop + ev.clientY - startY);
+      const center = rootDrag.top + h / 2;
+      let y = rootTopOffset();
+      let idx = 0;
+      for (const oid of rootOrder) {
+        if (oid === id || !boxEl(oid)) continue;
+        const oh = boxEl(oid).offsetHeight;
+        if (y + oh / 2 < center) idx++;
+        y += oh + ROOT_GAP;
+      }
+      rootDrag.index = idx;
+      redraw();
+    };
+    const up = () => {
+      bar.removeEventListener("pointermove", move);
+      bar.removeEventListener("pointerup", up);
+      bar.removeEventListener("pointercancel", up);
+      const order = rootOrder.filter((x) => x !== id);
+      order.splice(rootDrag.index, 0, id);
+      rootOrder = order;
+      rootDrag = null;
+      syncRootDom();
+      el.classList.remove("dragging");
+      deletionIsLatest = false;
+      redraw();
+      scheduleSave();
+    };
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", up);
+    bar.addEventListener("pointercancel", up);
   }
 
   function startDrag(e, id, el, bar) {
@@ -793,13 +915,20 @@
   // Each column is 1x or 2x COL wide. Default: the root text (column 0) 2x, notes 1x. The
   // choice is saved with the file (`cols`) and changed from the strip at the top of a column.
   const colWidth = (col) => (cols[col] || (col === 0 ? 2 : 1)) * COL;
+  const ROOT_GAP = 44; // space between two root boxes (the hover strip of the lower box and the "+" use it)
+  let rootDrag = null; // { id, top, h, index } while a root box is being dragged
+  const rootTopOffset = () => parseFloat(getComputedStyle(canvas).paddingTop) || 40;
+  const rootLeftOffset = () => parseFloat(getComputedStyle(canvas).paddingLeft) || 48;
   function colLeft(col) {
-    let x = editor.offsetLeft + colWidth(0) + GAP;
+    let x = rootLeftOffset();
+    if (col === 0) return x;
+    x += colWidth(0) + GAP;
     for (let k = 1; k < col; k++) x += colWidth(k) + GAP;
     return x;
   }
 
   function depthOf(id, seen = new Set()) {
+    if (boxes[id] && boxes[id].root) return 0;
     if (seen.has(id)) return 1;
     seen.add(id);
     const a = anchor(id);
@@ -815,12 +944,32 @@
   // overlap. Columns are settled left to right, because a note's word may sit inside a note
   // of the previous column.
   function layout() {
-    editor.style.width = colWidth(0) + "px";
     const c = canvas.getBoundingClientRect();
+    // column 0: the root boxes, stacked in order (a dragged one follows the pointer, the rest open a gap)
+    const order = rootDrag ? rootOrder.filter((id) => id !== rootDrag.id) : rootOrder;
+    let ry = rootTopOffset();
+    order.forEach((id, i) => {
+      const el = boxEl(id);
+      if (!el) return;
+      if (rootDrag && i === rootDrag.index) ry += rootDrag.h + ROOT_GAP;
+      Object.assign(boxes[id], { col: 0, y: ry });
+      el.style.display = "";
+      el.style.width = colWidth(0) + "px";
+      el.style.left = colLeft(0) + "px";
+      el.style.top = ry + "px";
+      ry += el.offsetHeight + ROOT_GAP;
+    });
+    if (rootDrag && boxEl(rootDrag.id)) {
+      const el = boxEl(rootDrag.id);
+      boxes[rootDrag.id].y = rootDrag.top;
+      el.style.width = colWidth(0) + "px";
+      el.style.left = colLeft(0) + "px";
+      el.style.top = rootDrag.top + "px";
+    }
     const byCol = {};
     for (const id of Object.keys(boxes)) {
       const el = boxEl(id);
-      if (!el) continue;
+      if (!el || boxes[id].root) continue;
       const b = boxes[id];
       b.col = anchor(id) ? depthOf(id) : b.col || 1; // a note without a link keeps its column
       el.style.width = colWidth(b.col) + "px";
@@ -887,6 +1036,10 @@
   // underline to the gap before the note's column, then vertically to the note's first line, then
   // into the note. For a one-line link that is level with its note the line is perfectly straight.
   function redraw() {
+    if (sheet) {
+      drawSheetLinks();
+      return;
+    }
     for (const host of allHosts()) {
       ensureFirstLineDiv(host);
       applyFolds(host);
@@ -900,7 +1053,7 @@
     for (const id of Object.keys(boxes)) {
       const a = anchor(id);
       const el = boxEl(id);
-      if (el) el.classList.toggle("orphan", !a);
+      if (el) el.classList.toggle("orphan", !a && !boxes[id].root);
       if (!a || !el) continue;
       const label = el.querySelector(".box-bar span");
       if (label.textContent !== a.textContent) label.textContent = a.textContent;
@@ -923,8 +1076,8 @@
       svg.appendChild(path);
     }
     renderFolds();
-    renderBlocks();
     renderColControls();
+    renderAddStrips();
   }
 
   /* ---------- lines, indentation and folding ---------- */
@@ -1004,9 +1157,8 @@
     }
   }
 
-  const allHosts = () => [editor, ...boxesEl.querySelectorAll(".box-body")];
+  const allHosts = () => Array.from(boxesEl.querySelectorAll(".box-body"));
 
-  const blocksEl = document.getElementById("blocks");
   const colctlEl = document.getElementById("colctl");
   let composing = false; // IME composition in progress: do not touch the DOM
   document.addEventListener("compositionstart", () => { composing = true; });
@@ -1050,7 +1202,7 @@
       measurer.style.cssText = "position:absolute;left:-9999px;top:0;visibility:hidden;white-space:pre;";
       canvas.appendChild(measurer);
     }
-    const cs = getComputedStyle(editor);
+    const cs = getComputedStyle(boxesEl.querySelector(".box-body") || canvas);
     measurer.style.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
     measurer.textContent = str.replace(/\t/g, INDENT);
     const w = measurer.getBoundingClientRect().width;
@@ -1104,30 +1256,33 @@
     return blocks;
   }
 
-  // A light border around every block of the root text (notes get their own outline in CSS).
-  // The text stays one editable document; the borders are drawn over it from the line positions.
-  function renderBlocks() {
-    blocksEl.replaceChildren();
-    const c = canvas.getBoundingClientRect();
-    const hr = editor.getBoundingClientRect();
-    for (const blk of blocksOf(lineInfo(editor))) {
-      let top = Infinity;
-      let bottom = -Infinity;
-      for (const l of blk) {
-        if (l.hidden) continue;
-        const r = lineRect(l);
-        top = Math.min(top, r.top);
-        bottom = Math.max(bottom, r.bottom);
-      }
-      if (top === Infinity) continue;
-      const b = document.createElement("div");
-      b.className = "block-box";
-      b.style.left = hr.left - c.left - 10 + "px";
-      b.style.width = hr.width + 20 + "px";
-      b.style.top = top - c.top - 4 + "px";
-      b.style.height = bottom - top + 8 + "px";
-      blocksEl.appendChild(b);
-    }
+  // A "+" appears between root boxes (and before the first, after the last) when you hover the gap.
+  const addboxEl = document.getElementById("addbox");
+  function renderAddStrips() {
+    addboxEl.replaceChildren();
+    if (rootDrag) return;
+    const left = colLeft(0);
+    const width = colWidth(0);
+    const make = (index, y) => {
+      const strip = document.createElement("div");
+      strip.className = "add-strip";
+      strip.style.left = left + "px";
+      strip.style.width = width + "px";
+      strip.style.top = Math.max(0, y - 7) + "px";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "+";
+      b.title = "Add a box here";
+      b.setAttribute("aria-label", "Add a box here");
+      b.addEventListener("click", () => addRootBox(index));
+      strip.appendChild(b);
+      addboxEl.appendChild(strip);
+    };
+    make(0, Math.max(10, rootTopOffset() - ROOT_GAP / 2));
+    rootOrder.forEach((id, i) => {
+      const el = boxEl(id);
+      if (el) make(i + 1, el.offsetTop + el.offsetHeight + ROOT_GAP / 2);
+    });
   }
 
   // A strip at the top of each column; hover it to choose 1x or 2x width for that column.
@@ -1141,7 +1296,7 @@
     for (const col of [...used].sort((x, y) => x - y)) {
       const strip = document.createElement("div");
       strip.className = "col-ctl";
-      strip.style.left = (col === 0 ? editor.offsetLeft : colLeft(col)) + "px";
+      strip.style.left = colLeft(col) + "px";
       strip.style.width = colWidth(col) + "px";
       const pill = document.createElement("div");
       pill.className = "col-pill";
@@ -1255,6 +1410,65 @@
     if (node.nodeType === 3) return node;
     const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     return w.nextNode();
+  }
+
+  function legacyCopy(text) {
+    const sel = window.getSelection();
+    const keep = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0;top:0;left:0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    if (keep) {
+      sel.removeAllRanges();
+      sel.addRange(keep);
+    }
+  }
+
+  function writeClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => legacyCopy(text));
+    else legacyCopy(text);
+  }
+
+  // Cmd/Ctrl+X with nothing selected cuts the whole line, like VS Code. The clipboard gets the line
+  // plus a newline, so pasting puts it on a line of its own. A folded line takes its hidden children.
+  function cutLine(host) {
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !sel.isCollapsed) return false;
+    const ln = lineAtCaret(host);
+    if (!ln || ln.block === host) return false;
+    const lines = lineInfo(host);
+    const k = lines.findIndex((l) => l.el === ln.block);
+    if (k < 0) return false;
+    let last = k;
+    if (lines[k].folded && lines[k].parent) {
+      for (let j = k + 1; j < lines.length; j++) {
+        if (!lines[j].blank && lines[j].indent <= lines[k].indent) break;
+        last = j;
+      }
+      while (last > k && lines[last].blank) last--;
+    }
+    const text = lines.slice(k, last + 1).map((l) => l.el.textContent).join("\n") + "\n";
+    const r = document.createRange();
+    const lastEl = lines[last].el;
+    if (last + 1 < lines.length) {
+      r.setStart(lines[k].el, 0);
+      r.setEnd(lines[last + 1].el, 0); // up to the start of the next line: the line break goes too
+    } else if (k > 0) {
+      const prev = lines[k - 1].el;
+      r.setStart(prev, prev.childNodes.length);
+      r.setEnd(lastEl, lastEl.childNodes.length);
+    } else {
+      r.selectNodeContents(lines[k].el);
+    }
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.execCommand("delete"); // through the browser, so Ctrl+Z brings the line back
+    writeClipboard(text);
+    return true;
   }
 
   // Tab / Shift+Tab with a selection: indent or outdent every selected line.
@@ -1422,7 +1636,24 @@
     const tail = m.emoji ? m.emoji + m.emojiSep : "";
     const first = firstTextIn(l.el);
     if (!first || first.data.length < m.full.length || !first.data.startsWith(m.full)) return false;
-    first.replaceData(0, m.full.length, newIndent + tokenOf(kind, value) + m.punct + m.sep + tail);
+    const next = newIndent + tokenOf(kind, value) + m.punct + m.sep + tail;
+    // replaceData sends a caret that sat inside or at the end of the old marker to the start of the
+    // line; put it after the new marker instead (an empty "2. " item has its caret right there)
+    const sel = window.getSelection();
+    const r = sel.rangeCount ? sel.getRangeAt(0) : null;
+    const saved = r && [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
+    first.replaceData(0, m.full.length, next);
+    if (saved) {
+      const mapOffset = (node, off) => {
+        if (node !== first) return off;
+        if (off >= m.full.length) return off + next.length - m.full.length;
+        return Math.min(off, next.length);
+      };
+      const fix = (node, off) => [node, node === first && off === m.full.length ? next.length : mapOffset(node, off)];
+      const [sc, so] = fix(saved[0], saved[1]);
+      const [ec, eo] = fix(saved[2], saved[3]);
+      sel.setBaseAndExtent(sc, so, ec, eo);
+    }
     return true;
   }
 
@@ -1512,6 +1743,22 @@
     if (e.key === "Enter" && !e.shiftKey) {
       const ln = lineAtCaret(host);
       if (!ln || ln.before.includes("\n")) return false;
+      // Third Enter at the end of a root box (two blank lines under the text): the two blank lines
+      // are removed and a new root box starts below.
+      const owner = host.closest(".box");
+      if (owner && boxes[owner.dataset.id] && boxes[owner.dataset.id].root && ln.before.trim() === "" && ln.after.trim() === "") {
+        const all = lineInfo(host);
+        const k = all.findIndex((l) => l.el === ln.block);
+        if (k >= 2 && k === all.length - 1 && all[k].el && all[k - 1].el && all[k - 1].blank && all.slice(0, k - 1).some((l) => !l.blank)) {
+          e.preventDefault();
+          all[k].el.remove();
+          all[k - 1].el.remove();
+          const rid = owner.dataset.id;
+          boxes[rid].html = host.innerHTML;
+          addRootBox(rootOrder.indexOf(rid) + 1);
+          return true;
+        }
+      }
       // a new line under a folded line would capture its hidden children: unfold first
       if (ln.block !== host && ln.block.dataset.folded) {
         delete ln.block.dataset.folded;
@@ -1522,14 +1769,9 @@
         // not a list line: a new line keeps the indentation of the one above
         const indent = /^[ \t]+/.exec(ln.before);
         if (!indent) return false;
-        if (ln.before.trim() === "") {
-          // Enter on an empty indented line keeps the indent once more; if the line above is
-          // empty too (this is the third Enter) it falls back to a new line with no indent
-          if (ln.after.trim() !== "") return false;
-          const lines = lineInfo(host);
-          const k = lines.findIndex((l) => l.el === ln.block);
-          if (k <= 0 || lines[k - 1].blank) return false;
-        }
+        // An indented line keeps its indent on every Enter, however many blank lines you make.
+        // Shift+Tab is how you go back out. (Only a caret in the middle of the indent is left alone.)
+        if (ln.before.trim() === "" && ln.after.trim() !== "") return false;
         e.preventDefault();
         document.execCommand("insertParagraph");
         document.execCommand("insertText", false, indent[0]);
@@ -1537,7 +1779,13 @@
       }
       e.preventDefault();
       if (ln.before.slice(m.full.length).trim() === "" && ln.after.trim() === "") {
-        ln.pre.deleteContents(); // empty bullet or number: Enter ends the list
+        // empty bullet or number: Enter ends the list but keeps the indentation
+        const caret = window.getSelection().getRangeAt(0);
+        const r = document.createRange();
+        const [sn, so] = domPointAt(ln.block, m.indent.length);
+        r.setStart(sn, so);
+        r.setEnd(caret.startContainer, caret.startOffset);
+        r.deleteContents();
         host.dispatchEvent(new Event("input", { bubbles: true }));
       } else {
         document.execCommand("insertParagraph");
@@ -1579,6 +1827,427 @@
     }
     return false;
   }
+
+  /* ---------- sheets ---------- */
+
+  // A sheet is a grid of text cells. Select text in one cell, press Alt+L, then select text in another
+  // cell (or just click into a cell to link to the whole cell) and press Alt+L again: the two are linked
+  // and joined by a line. Clicking a linked text jumps to the other end. Alt+L on a link removes it.
+  // Rows and columns can only be added at the end, so cell addresses (and so links) never shift.
+  const sheetEl = document.getElementById("sheet");
+  const gridEl = document.getElementById("sheet-grid");
+  const sheetWrap = document.getElementById("sheet-wrap");
+  const sheetSvg = document.getElementById("sheet-lines");
+  const SHEET_COL = 160; // width of a 1x column
+  let sheet = null;      // { rows, cols, cells: {"r:c": html}, links: [{id, a:{cell}, b:{cell, whole}}], colMult: {c: 1|2|3} }
+  let pendingLink = null; // { id, cell } while a link waits for its second end
+
+  const activeCell = () => {
+    const a = document.activeElement;
+    return a && a.closest ? a.closest(".cell") : null;
+  };
+  const cellKeyOf = (el) => el.dataset.r + ":" + el.dataset.c;
+  const cellAt = (r, c) => gridEl.querySelector(`.cell[data-r="${r}"][data-c="${c}"]`);
+  const colName = (c) => {
+    let out = "";
+    for (c++; c > 0; c = Math.floor((c - 1) / 26)) out = String.fromCharCode(65 + ((c - 1) % 26)) + out;
+    return out;
+  };
+  const colMult = (c) => sheet.colMult[c] || 1;
+
+  function showSheet(data) {
+    sheet = {
+      rows: data.rows || 30,
+      cols: data.cols || 10,
+      cells: data.cells || {},
+      links: data.links || [],
+      colMult: data.colMult || {},
+    };
+    pendingLink = null;
+    document.body.classList.add("sheet-mode");
+    sheetEl.hidden = false;
+    canvas.style.minWidth = canvas.style.minHeight = "";
+    buildGrid();
+    pruneLinks();
+    drawSheetLinks();
+  }
+
+  function hideSheet() {
+    sheet = null;
+    pendingLink = null;
+    document.body.classList.remove("sheet-mode");
+    sheetEl.hidden = true;
+    gridEl.replaceChildren();
+    sheetSvg.replaceChildren();
+  }
+
+  function applyColumns() {
+    gridEl.style.gridTemplateColumns = "44px " + Array.from({ length: sheet.cols }, (_, c) => colMult(c) * SHEET_COL + "px").join(" ");
+    gridEl.querySelectorAll(".colh").forEach((h) => {
+      const c = +h.dataset.c;
+      h.querySelectorAll("button").forEach((b) => b.classList.toggle("on", +b.dataset.m === colMult(c)));
+    });
+  }
+
+  function buildGrid() {
+    gridEl.replaceChildren();
+    const corner = document.createElement("div");
+    corner.className = "hdr corner";
+    gridEl.appendChild(corner);
+    for (let c = 0; c < sheet.cols; c++) {
+      const h = document.createElement("div");
+      h.className = "hdr colh";
+      h.dataset.c = c;
+      const label = document.createElement("span");
+      label.textContent = colName(c);
+      const pill = document.createElement("div");
+      pill.className = "col-pill";
+      for (const m of [1, 2, 3]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.m = m;
+        b.textContent = m + "x";
+        b.title = "Column width " + m + "x";
+        b.addEventListener("click", () => {
+          if (m === 1) delete sheet.colMult[c];
+          else sheet.colMult[c] = m;
+          applyColumns();
+          drawSheetLinks();
+          scheduleSave();
+        });
+        pill.appendChild(b);
+      }
+      h.append(label, pill);
+      gridEl.appendChild(h);
+    }
+    for (let r = 0; r < sheet.rows; r++) {
+      const rh = document.createElement("div");
+      rh.className = "hdr rowh";
+      rh.textContent = r + 1;
+      gridEl.appendChild(rh);
+      for (let c = 0; c < sheet.cols; c++) {
+        const cell = document.createElement("div");
+        cell.className = "cell";
+        cell.setAttribute("contenteditable", "true");
+        cell.spellcheck = false;
+        cell.dataset.r = r;
+        cell.dataset.c = c;
+        cell.innerHTML = sheet.cells[r + ":" + c] || "";
+        gridEl.appendChild(cell);
+      }
+    }
+    applyColumns();
+  }
+
+  const tidyCell = (h) => h.replace(/(<br\s*\/?>|\s)+$/i, "");
+
+  function syncCell(cell) {
+    const key = cellKeyOf(cell);
+    const html = tidyCell(cell.innerHTML);
+    if (html) sheet.cells[key] = html;
+    else delete sheet.cells[key];
+  }
+
+  function syncAllCells() {
+    gridEl.querySelectorAll(".cell").forEach(syncCell);
+  }
+
+  const spanOf = (id, end) => gridEl.querySelector(`.slink[data-l="${id}"][data-end="${end}"]`);
+
+  // Drop links that lost an end (text deleted, cell cleared) and spans without a link.
+  function pruneLinks() {
+    let changed = false;
+    // a browser may split a span in two: keep the first of each end
+    const seen = new Set();
+    gridEl.querySelectorAll(".slink").forEach((sp) => {
+      const k = sp.dataset.l + sp.dataset.end;
+      if (!sp.textContent || seen.has(k)) {
+        unwrap(sp);
+        changed = true;
+      } else seen.add(k);
+    });
+    const alive = [];
+    for (const L of sheet.links) {
+      const aOk = !!spanOf(L.id, "a");
+      const bOk = L.b.whole ? !!cellAt(...L.b.cell.split(":")) : !!spanOf(L.id, "b");
+      if (aOk && bOk) alive.push(L);
+      else changed = true;
+    }
+    const ids = new Set(alive.map((L) => L.id));
+    if (pendingLink) ids.add(pendingLink.id);
+    gridEl.querySelectorAll(".slink").forEach((sp) => {
+      if (!ids.has(sp.dataset.l)) {
+        unwrap(sp);
+        changed = true;
+      }
+    });
+    if (pendingLink && !spanOf(pendingLink.id, "a")) pendingLink = null;
+    sheet.links = alive;
+    if (changed) syncAllCells();
+    return changed;
+  }
+
+  const hotLinks = new Set();
+
+  function drawSheetLinks() {
+    if (!sheet) return;
+    sheetSvg.replaceChildren();
+    gridEl.querySelectorAll(".cell.linked-cell").forEach((c) => c.classList.remove("linked-cell"));
+    const base = sheetWrap.getBoundingClientRect();
+    for (const L of sheet.links) {
+      const a = spanOf(L.id, "a");
+      if (!a) continue;
+      const ra = a.getClientRects();
+      if (!ra.length) continue;
+      const end = ra[ra.length - 1];
+      const ax = end.right - base.left;
+      const ay = end.bottom - base.top - 2;
+      let bx, by;
+      if (L.b.whole) {
+        const cell = cellAt(...L.b.cell.split(":"));
+        if (!cell) continue;
+        cell.classList.add("linked-cell");
+        const r = cell.getBoundingClientRect();
+        bx = r.left - base.left;
+        by = r.top - base.top + r.height / 2;
+      } else {
+        const b = spanOf(L.id, "b");
+        const rb = b ? b.getClientRects() : [];
+        if (!rb.length) continue;
+        bx = rb[0].left - base.left;
+        by = rb[0].bottom - base.top - 2;
+      }
+      const dx = Math.min(120, Math.max(30, Math.abs(bx - ax) / 2));
+      const path = document.createElementNS(NS, "path");
+      path.setAttribute("d", `M ${ax} ${ay} C ${ax + dx} ${ay}, ${bx - dx} ${by}, ${bx} ${by}`);
+      path.dataset.id = L.id;
+      if (hotLinks.has(L.id)) path.classList.add("hot");
+      sheetSvg.appendChild(path);
+    }
+  }
+
+  function setSheetHot(id, on) {
+    if (on) hotLinks.add(id); else hotLinks.delete(id);
+    const p = sheetSvg.querySelector(`path[data-id="${id}"]`);
+    if (p) p.classList.toggle("hot", on);
+  }
+
+  function wrapSelectionIn(cell, range, id, end, extraClass) {
+    const span = document.createElement("span");
+    span.className = "slink" + (extraClass ? " " + extraClass : "");
+    span.dataset.l = id;
+    span.dataset.end = end;
+    span.appendChild(range.extractContents());
+    range.insertNode(span);
+    return span;
+  }
+
+  function cancelPendingLink(message) {
+    if (!pendingLink) return;
+    const sp = spanOf(pendingLink.id, "a");
+    if (sp) unwrap(sp);
+    pendingLink = null;
+    syncAllCells();
+    statusEl.textContent = message || "";
+  }
+
+  function removeLink(id) {
+    sheet.links = sheet.links.filter((L) => L.id !== id);
+    gridEl.querySelectorAll(`.slink[data-l="${id}"]`).forEach(unwrap);
+    syncAllCells();
+    drawSheetLinks();
+    statusEl.textContent = "Link removed";
+    scheduleSave();
+  }
+
+  // Alt+L in a cell: start a link, finish it, or (inside an existing link) remove it.
+  function sheetLink() {
+    const cell = activeCell();
+    const sel = window.getSelection();
+    if (!cell || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer;
+    const inside = (node.nodeType === 1 ? node : node.parentElement).closest(".slink");
+
+    if (!pendingLink) {
+      if (inside) {
+        removeLink(inside.dataset.l);
+        return;
+      }
+      if (sel.isCollapsed || !range.toString().trim()) {
+        statusEl.textContent = "Select the text to link from, then press Alt+L";
+        return;
+      }
+      const id = newId();
+      wrapSelectionIn(cell, range, id, "a", "pending");
+      sel.removeAllRanges();
+      pendingLink = { id, cell: cellKeyOf(cell) };
+      syncCell(cell);
+      statusEl.textContent = "Now select the text to link to (or click a cell for the whole cell) and press Alt+L. Esc cancels.";
+      return;
+    }
+
+    // second end
+    const pend = spanOf(pendingLink.id, "a");
+    if (inside) {
+      if (inside === pend) cancelPendingLink("Link cancelled");
+      else statusEl.textContent = "That text is already linked: pick other text";
+      return;
+    }
+    const id = pendingLink.id;
+    const key = cellKeyOf(cell);
+    let b;
+    if (!sel.isCollapsed && range.toString().trim()) {
+      if (pend && range.intersectsNode(pend)) {
+        statusEl.textContent = "Pick text other than the one you started from";
+        return;
+      }
+      wrapSelectionIn(cell, range, id, "b");
+      sel.removeAllRanges();
+      b = { cell: key, whole: false };
+    } else {
+      if (key === pendingLink.cell) {
+        statusEl.textContent = "Click a different cell, or select other text, then press Alt+L";
+        return;
+      }
+      b = { cell: key, whole: true };
+    }
+    sheet.links.push({ id, a: { cell: pendingLink.cell }, b });
+    if (pend) pend.classList.remove("pending");
+    pendingLink = null;
+    syncAllCells();
+    drawSheetLinks();
+    statusEl.textContent = "Linked";
+    scheduleSave();
+  }
+
+  function jumpToPartner(sp) {
+    const L = sheet.links.find((x) => x.id === sp.dataset.l);
+    if (!L) return;
+    let target;
+    let cell;
+    if (sp.dataset.end === "a") {
+      target = L.b.whole ? null : spanOf(L.id, "b");
+      cell = target ? target.closest(".cell") : cellAt(...L.b.cell.split(":"));
+    } else {
+      target = spanOf(L.id, "a");
+      cell = target && target.closest(".cell");
+    }
+    if (!cell) return;
+    cell.focus({ preventScroll: true });
+    (target || cell).scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+    (target || cell).classList.add("flash");
+    setTimeout(() => (target || cell).classList.remove("flash"), 1300);
+  }
+
+  function focusCell(r, c, end = true) {
+    const cell = cellAt(r, c);
+    if (!cell) return;
+    cell.focus();
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    range.collapse(!end);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function addRow() {
+    sheet.rows++;
+    buildGrid();
+    drawSheetLinks();
+    scheduleSave();
+  }
+  function addColumn() {
+    sheet.cols++;
+    buildGrid();
+    drawSheetLinks();
+    scheduleSave();
+  }
+
+  // pasting tab- or newline-separated text (from Excel, Sheets, a table) fills cells from here
+  function pasteIntoSheet(cell, text) {
+    const rows = text.replace(/\r/g, "").replace(/\n$/, "").split("\n").map((l) => l.split("\t"));
+    const r0 = +cell.dataset.r;
+    const c0 = +cell.dataset.c;
+    sheet.rows = Math.max(sheet.rows, r0 + rows.length);
+    sheet.cols = Math.max(sheet.cols, c0 + Math.max(...rows.map((x) => x.length)));
+    rows.forEach((cols, i) => cols.forEach((t, j) => {
+      const key = r0 + i + ":" + (c0 + j);
+      if (t) sheet.cells[key] = escapeHtml(t);
+      else delete sheet.cells[key];
+    }));
+    buildGrid();
+    pruneLinks();
+    drawSheetLinks();
+    focusCell(r0 + rows.length - 1, c0);
+    scheduleSave();
+  }
+
+  gridEl.addEventListener("input", (e) => {
+    const cell = e.target.closest(".cell");
+    if (!cell) return;
+    syncCell(cell);
+    if (pruneLinks()) syncCell(cell);
+    drawSheetLinks();
+    scheduleSave();
+  });
+
+  gridEl.addEventListener("keydown", (e) => {
+    const cell = e.target.closest(".cell");
+    if (!cell || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    const r = +cell.dataset.r;
+    const c = +cell.dataset.c;
+    if (e.key === "Escape") {
+      if (pendingLink) cancelPendingLink("Link cancelled");
+      else cell.blur();
+      e.preventDefault();
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      let nr = r;
+      let nc = c + (e.shiftKey ? -1 : 1);
+      if (nc < 0) { nr--; nc = sheet.cols - 1; }
+      if (nc >= sheet.cols) { nr++; nc = 0; }
+      if (nr < 0) return;
+      if (nr >= sheet.rows) { addRow(); }
+      focusCell(nr, nc);
+    } else if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault(); // Enter moves down like a spreadsheet; Shift+Enter makes a new line in the cell
+      if (r + 1 >= sheet.rows) addRow();
+      focusCell(r + 1, c);
+    }
+  });
+
+  gridEl.addEventListener("paste", (e) => {
+    const cell = e.target.closest(".cell");
+    if (!cell) return;
+    e.preventDefault();
+    const cd = e.clipboardData || window.clipboardData;
+    const text = cd.getData("text/plain");
+    if (/[\t\n]/.test(text.replace(/\n$/, ""))) {
+      pasteIntoSheet(cell, text);
+      return;
+    }
+    const rich = cd.getData("text/html");
+    const clean = rich ? cleanPastedHtml(rich) : null;
+    if (clean && !clean.includes("<div>")) document.execCommand("insertHTML", false, clean);
+    else document.execCommand("insertText", false, text);
+  });
+
+  gridEl.addEventListener("click", (e) => {
+    const sp = e.target.closest(".slink");
+    if (sp && !e.altKey && !sp.classList.contains("pending")) jumpToPartner(sp);
+  });
+  gridEl.addEventListener("mouseover", (e) => {
+    const sp = e.target.closest(".slink");
+    if (sp) setSheetHot(sp.dataset.l, true);
+  });
+  gridEl.addEventListener("mouseout", (e) => {
+    const sp = e.target.closest(".slink");
+    if (sp) setSheetHot(sp.dataset.l, false);
+  });
+  document.getElementById("sheet-add-row").addEventListener("click", addRow);
+  document.getElementById("sheet-add-col").addEventListener("click", addColumn);
 
   /* ---------- events ---------- */
 
@@ -1623,9 +2292,11 @@
       const block = BLOCK.has(tag);
       if (block && cur) flush();
       if (tag === "li") cur += "- ";
+      const before = lines.length;
       for (const c of node.childNodes) walk(c, f);
       if (tag === "td" || tag === "th") cur += "    ";
       if (block && cur) flush();
+      else if ((tag === "p" || /^h[1-6]$/.test(tag)) && !cur && lines.length === before) lines.push(""); // an empty paragraph is a blank line
     };
     walk(doc.body, {});
     if (cur) flush();
@@ -1634,6 +2305,14 @@
     const out = lines.join("\n");
     if (!/<(b|i|u)>/.test(out)) return null;
     return lines.map((l, i) => (i === 0 ? l : "<div>" + (l || "<br>") + "</div>")).join("");
+  }
+
+  // Plain text with line breaks (Word and others send \r\n) becomes one line per paragraph. Returns
+  // null for a single line, which is simply inserted as text.
+  function plainToHtml(text) {
+    const lines = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
+    if (lines.length < 2) return null;
+    return lines.map((l, i) => (i === 0 ? escapeHtml(l) : "<div>" + (l ? escapeHtml(l) : "<br>") + "</div>")).join("");
   }
 
   // A pasted YouTube link (alone) becomes a video card: a thumbnail you click to play. Nothing is
@@ -1680,7 +2359,9 @@
     }
     const rich = cd.getData("text/html");
     const clean = rich ? cleanPastedHtml(rich) : null;
+    const multi = clean ? null : plainToHtml(text);
     if (clean) document.execCommand("insertHTML", false, clean);
+    else if (multi) document.execCommand("insertHTML", false, multi);
     else document.execCommand("insertText", false, text);
   }
 
@@ -1716,13 +2397,6 @@
   canvas.addEventListener("load", () => redraw(), true);
   canvas.addEventListener("dblclick", (e) => {
     if (e.target.tagName === "IMG") window.open(e.target.src, "_blank", "noopener");
-  });
-
-  editor.addEventListener("paste", pastePlain);
-  editor.addEventListener("input", () => {
-    cleanEmpty();
-    redraw();
-    scheduleSave();
   });
 
   // Click a linked word (in the editor or in a note) to jump to its note. Alt+click edits the word.
@@ -1761,15 +2435,24 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    if (sheet && activeCell() && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyL") {
+      e.preventDefault();
+      sheetLink();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyS") {
       e.preventDefault(); // not the browser's "save page"
       save(true);
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ["KeyB", "KeyI", "KeyU"].includes(e.code) && editableHost()) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ["KeyB", "KeyI", "KeyU"].includes(e.code) && (editableHost() || activeCell())) {
       e.preventDefault(); // bold / italic / underline toggle on the selection
       document.execCommand("styleWithCSS", false, false);
       document.execCommand({ KeyB: "bold", KeyI: "italic", KeyU: "underline" }[e.code]);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyX" && editableHost() && cutLine(editableHost())) {
+      e.preventDefault();
       return;
     }
     if (e.key === "Escape" && !historyEl.hidden) {
@@ -1854,7 +2537,7 @@
   function hasFormat(node, f) {
     let el = node.parentElement;
     if (f.cmd === "foreColor") return sameColor(rgbOf(getComputedStyle(el).color), rgbOf(f.on));
-    for (; el && !el.matches("#editor, .box-body"); el = el.parentElement) {
+    for (; el && !el.matches("#editor, .box-body, .cell"); el = el.parentElement) {
       const bg = rgbOf(getComputedStyle(el).backgroundColor);
       if (bg) return sameColor(bg, rgbOf(f.on));
     }
@@ -1863,7 +2546,7 @@
 
   function toggleFormat(f) {
     const a = document.activeElement;
-    if (!a || !a.closest || !a.closest("#editor, .box-body")) return;
+    if (!a || !a.closest || !a.closest("#editor, .box-body, .cell")) return;
     document.execCommand("styleWithCSS", false, true);
     const sel = window.getSelection();
     let allOn;

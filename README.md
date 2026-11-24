@@ -27,7 +27,7 @@ Or just double-click `run.command` (macOS), `run.bat` (Windows) or run `./run.sh
 - Select a word or phrase, then press `Alt+L` or `Ctrl/Cmd+L` (or click **Link selection**).
 - `Alt+H` highlights the selection, `Alt+R` makes it red. Press again to undo. Alt is Option on Mac.
 - The canvas scrolls freely in every direction. Drag empty space (or use the middle mouse button) to pan.
-- The word is underlined and joined by a line to a new note level with the start of the linked text, in the next column to the right (the root text is column 0 and twice as wide as the others; notes linked from a note go one column further).
+- The word is underlined and joined by a line to a new note level with the start of the linked text, in the next column to the right (the root boxes are column 0 and twice as wide as the others; notes linked from a note go one column further).
 - Notes are editable too: select text inside a note and link it to another note. Links can go as deep as you like.
 - Drag a note by its top bar. Notes only move up and down inside their column. A note follows its text when you add or remove lines, and notes in a column never overlap: one that would land on another is pushed below it. You can't drag a note up over the note above it. Delete it with `×` (the link is removed too, along with any notes linked from inside it). `Ctrl/Cmd+Z` right after a delete brings it back.
 - Click a linked word, in the editor or in a note, to jump to its note. `Alt`+click to edit the word itself.
@@ -66,15 +66,34 @@ The ↺ button at the top of the file panel opens the History panel: each versio
 ## Layout
 
 - Each column is 1x, 2x or 3x wide. Hover the strip at the top of a column and pick a width. The root text defaults to 2x, notes to 1x. The choice is saved with the file.
-- The root text is drawn in light-bordered boxes. A new box starts only after a run of two or more blank lines (three Enters); a single blank line or a change of indentation stays inside the same box. Each note has a light outline too. Borders are a neutral grey; the lines that link a word to its note are a darker blue so the two are easy to tell apart. The arrow on a title folds its block; Shift+click also folds or unfolds every line inside it. Notes linked from hidden text hide with it.
+- **Root boxes:** the first column is not one long text any more. It is a stack of separate boxes, each its own editable box with a light outline, like the child notes. Hover a box for its strip: drag it up or down to reorder (the others open a gap as you move it) and use the × to delete it (Ctrl/Cmd+Z brings it back; deleting a box also deletes the notes linked from it). Press Enter three times at the end of a box (two blank lines) to start a new box below, or hover the gap between boxes (or above the first / below the last) and click the `+`. Deleting the last box leaves one empty box. Borders are a neutral grey; the lines that link a word to its note are a darker blue so the two are easy to tell apart.
 - Wrapped lines hang under the start of their text (the indent, and after the marker on list lines).
-- Enter keeps the indent on indented lines: the first two Enters on an empty indented line keep it, the third drops back to no indent.
+- Enter always keeps the indent of the line you are on, however many times you press it (blank lines stay indented too). The one exception is the third Enter at the very end of a root box, which starts a new box. Shift+Tab is how you go back out, one level at a time. Enter on an empty bullet or number removes the marker but keeps the indent.
 - Alt+H and Alt+R toggle: pressing again on highlighted or red text removes it.
 
 ## Editing extras
 
 - **Numbered sub-lists:** Tab on a numbered line indents it and changes the style for the new depth: `1.` then `i.` then `a.` and round again. It continues the numbers of the previous item at that depth, or starts again at 1 / i / a. Shift+Tab goes back out and renumbers. Enter continues with the next number. Works on several selected lines too.
 - **Emoji bullets:** `Alt+1` to `Alt+9` put an emoji after the list marker (or at the start of a plain line): ⭐ ❤️ ✅ ❓ ❗ 💡 🔥 ⚠️ 📌. The same shortcut again removes it, another one replaces it, `Alt+0` removes it. Enter continues the list with the same bullet and emoji. Change the table `EMOJI_KEYS` in `web/app.js` to use other emoji.
-- **Paste from Word or a web page** keeps bold, italic and underline (fonts, sizes and colours are dropped); list items become `- ` lines. Text with no formatting is pasted as plain text. `Cmd/Ctrl+B`, `I` and `U` toggle bold, italic and underline, so you can also remove them again.
+- **Cut a line:** `Cmd/Ctrl+X` with nothing selected cuts the whole line (like VS Code). The clipboard gets the line plus a newline, so pasting puts it on a line of its own; a folded line takes its hidden children with it. Ctrl+Z brings it back.
+- **Paste from Word or a web page** keeps bold, italic and underline (fonts, sizes and colours are dropped); list items become `- ` lines. Paragraphs and empty paragraphs stay separate lines. Text with no formatting is pasted as plain text, one line per paragraph (Word's \r\n line breaks included). `Cmd/Ctrl+B`, `I` and `U` toggle bold, italic and underline, so you can also remove them again.
 - **YouTube:** paste a YouTube link (alone, as the whole clipboard) and it becomes a video card with the thumbnail. Click it to play it inside the note. Nothing is loaded from YouTube until you click, and only the card is saved, not the player. It needs an internet connection.
 - **Autosave:** your text is saved 0.4 s after you stop typing, at most 3 s after your first unsaved change even if you never pause, immediately when you switch tabs or windows, and with a keep-alive request when the page closes. If a save fails it retries every 5 s. The status in the bottom left shows Unsaved / Saved. Versions (for getting back deleted text) are separate, see above.
+
+## Sheets (grid of cells)
+
+The `⊞` button at the top of the file panel makes a new sheet: a grid of text cells (30 rows by 10 columns to start; `+ Row` and `+ Column` add more at the end). Sheets sit in the file tree like notes and show a `⊞` before their name.
+
+- **Link text to text, across cells:** select some text in a cell and press `Alt+L` (it gets a highlight while it waits), then select text in any other cell and press `Alt+L` again. The two texts are underlined and joined by a curved line. Instead of selecting text for the second end you can just click into a different cell and press `Alt+L` to link to the whole cell.
+- **Follow a link:** click a linked text to jump to the other end (the target flashes). Alt+click edits the text instead. Hover a linked text to light up its line.
+- **Remove a link:** put the cursor in a linked text and press `Alt+L`; or delete the linked text. The other end's text stays.
+- **Esc** cancels a link you have started.
+- **Moving around:** Tab / Shift+Tab go to the next / previous cell, Enter goes down (adding a row at the bottom), Shift+Enter makes a new line inside a cell.
+- **Pasting from Excel, Sheets or a table** (tab- and newline-separated text) fills cells starting at the cell you pasted into.
+- **Column width:** hover a column letter for 1x / 2x / 3x.
+- Cell text supports the same bold / italic / underline (`Cmd/Ctrl+B/I/U`), highlight (`Alt+H`) and red (`Alt+R`) as notes. Sheets are versioned like notes (the History panel shows cells as `B3`).
+- Rows and columns can only be added at the end, so cell addresses, and the links that point at them, never move.
+
+## Files from before root boxes
+
+Older files kept the root text in one piece. When you open one, it is split into root boxes at every run of two or more blank lines (a single blank line stays inside the box), the file is saved in the new form, and every link keeps working. The version before is in the History panel if you want to look back.

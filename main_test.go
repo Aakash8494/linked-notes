@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +235,82 @@ func TestDividersAreNotBacklinkSources(t *testing.T) {
 	putTree(t, s, `[{"id":"`+a+`","parent":""},{"id":"dddd0001","parent":"","type":"divider"}]`)
 	if got := s.backlinks(a); len(got) != 0 {
 		t.Fatalf("unexpected backlinks %+v", got)
+	}
+}
+
+func sheetDoc(cells map[string]string, extra map[string]any) []byte {
+	sheet := map[string]any{"rows": 30, "cols": 10, "cells": cells, "links": []any{}, "colMult": map[string]any{}}
+	for k, v := range extra {
+		sheet[k] = v
+	}
+	b, _ := json.Marshal(map[string]any{"name": "S", "type": "sheet", "sheet": sheet})
+	return b
+}
+
+func TestSheetTextAndVersions(t *testing.T) {
+	a := docText(sheetDoc(map[string]string{"1:1": "hello <span class=\"slink\" data-l=\"x\">world</span>", "0:0": "top left", "2:27": "far"}, nil))
+	if !strings.Contains(a, "A1\ttop left") || !strings.Contains(a, "B2\thello world") || !strings.Contains(a, "AB3\tfar") {
+		t.Fatalf("unexpected sheet text: %q", a)
+	}
+	// links, widths and extra rows change nothing about the text
+	b := docText(sheetDoc(map[string]string{"1:1": "hello world", "0:0": "top left", "2:27": "far"}, map[string]any{"rows": 50, "colMult": map[string]any{"0": 3}, "links": []any{map[string]any{"id": "x"}}}))
+	if a != b {
+		t.Fatalf("layout/link-only change altered the text:\n%q\n%q", a, b)
+	}
+	// big deletion in a sheet is protected like in notes
+	s, id := newTestStore(t)
+	big := map[string]string{}
+	for i := 0; i < 40; i++ {
+		big[strconv.Itoa(i)+":0"] = strings.Repeat("data ", 10)
+	}
+	os.WriteFile(s.path(id), sheetDoc(big, nil), 0o644)
+	prev, _ := os.ReadFile(s.path(id))
+	empty := sheetDoc(map[string]string{"0:0": "x"}, nil)
+	s.autoVersion(id, prev, docText(empty))
+	if len(s.versions(id)) != 1 {
+		t.Fatalf("expected a delete version for the sheet, got %q", kinds(s, id))
+	}
+}
+
+func TestSheetKindInList(t *testing.T) {
+	s, a := newTestStore(t)
+	b := "bbbb0002"
+	os.WriteFile(s.path(b), sheetDoc(nil, nil), 0o644)
+	items := s.list()
+	var kindA, kindB string
+	for _, it := range items {
+		if it.ID == a {
+			kindA = it.Kind
+		}
+		if it.ID == b {
+			kindB = it.Kind
+		}
+	}
+	if kindA != "" || kindB != "sheet" {
+		t.Fatalf("kinds wrong: %q %q", kindA, kindB)
+	}
+}
+
+func TestRootBoxesInTextAndBacklinks(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"name": "N", "html": "",
+		"roots": []map[string]string{{"id": "aaaaaaaa", "html": "<div>first box</div>"}, {"id": "bbbbbbbb", "html": "<div>see [[Target]] here</div>"}},
+		"boxes": map[string]any{"n1": map[string]any{"html": "<div>a note</div>", "off": 0}},
+	})
+	text := docText(raw)
+	i, j, k := strings.Index(text, "first box"), strings.Index(text, "see [[Target]] here"), strings.Index(text, "a note")
+	if i < 0 || j < i || k < j {
+		t.Fatalf("roots should come in order, then notes: %q", text)
+	}
+	s, a := newTestStore(t)
+	b := "bbbb0002"
+	os.WriteFile(s.path(a), raw, 0o644)
+	os.WriteFile(s.path(b), doc("<div>x</div>", nil), 0o644)
+	// rename b to "Target" so the [[Target]] link inside a root box of file a points at it
+	d, _ := json.Marshal(map[string]any{"name": "Target", "html": "<div>x</div>", "boxes": map[string]any{}})
+	os.WriteFile(s.path(b), d, 0o644)
+	got := s.backlinks(b)
+	if len(got) != 1 || got[0].ID != a {
+		t.Fatalf("backlink from a root box not found: %+v", got)
 	}
 }
