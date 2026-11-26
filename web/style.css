@@ -4,7 +4,7 @@
   --text: #e8e8e8;
   --muted: #6f6f6f;
   --line: #93a4ff;
-  --border: rgba(255, 255, 255, .22);
+  --border: rgba(255, 255, 255, .34);
   --connector: rgba(74, 98, 235, .7);
   --connector-hot: rgb(124, 146, 255);
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -229,15 +229,16 @@ body.sheet-mode #folds, body.sheet-mode #colctl, body.sheet-mode #boxes { displa
 #sheet-bar button:hover { border-color: var(--line); }
 #sheet-hint { color: var(--muted); }
 #sheet-wrap { position: relative; display: inline-block; min-width: 100%; }
-#sheet-grid { display: grid; width: max-content; border-top: 1px solid #1f1f1f; border-left: 1px solid #1f1f1f; }
+#sheet-grid { display: grid; width: max-content; border-top: 1px solid #333; border-left: 1px solid #333; }
 #sheet-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 #sheet-lines path { fill: none; stroke: var(--connector); stroke-width: 1.25; transition: stroke .12s; }
 #sheet-lines path.hot { stroke: var(--connector-hot); }
-.hdr { background: #070707; color: var(--muted); font-size: 11px; display: flex; align-items: center; justify-content: center; border-right: 1px solid #1f1f1f; border-bottom: 1px solid #1f1f1f; position: relative; min-height: 26px; user-select: none; }
+.hdr { background: #101010; color: #9a9a9a; font-size: 11px; display: flex; align-items: center; justify-content: center; border-right: 1px solid #333; border-bottom: 1px solid #333; position: relative; min-height: 26px; user-select: none; }
 .hdr.colh .col-pill { position: absolute; right: 3px; top: 2px; }
 .hdr.colh:hover .col-pill { opacity: 1; }
-.cell { min-height: 30px; padding: 5px 8px; border-right: 1px solid #1f1f1f; border-bottom: 1px solid #1f1f1f; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; caret-color: var(--text); }
-.cell:focus { background: #0b0b14; box-shadow: inset 0 0 0 1px var(--line); }
+.cell { min-height: 30px; padding: 5px 8px; background: #0c0c0c; border-right: 1px solid #333; border-bottom: 1px solid #333; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; caret-color: var(--text); }
+.cell:hover { background: #111; }
+.cell:focus { background: #0e0e1c; box-shadow: inset 0 0 0 1px var(--line); }
 .cell.linked-cell { box-shadow: inset 0 0 0 1px var(--connector); }
 .cell.flash, .slink.flash { animation: flashlink 1.2s ease-out; }
 .slink { text-decoration: underline; text-decoration-color: var(--connector-hot); text-decoration-thickness: 1.5px; text-underline-offset: 2px; cursor: pointer; }
@@ -254,3 +255,9 @@ body.sheet-mode #folds, body.sheet-mode #colctl, body.sheet-mode #boxes { displa
 .add-strip button:hover { color: var(--text); border-color: var(--line); }
 body.sheet-mode #addbox { display: none; }
 body.sheet-mode #canvas { padding-top: 40px; }
+
+/* grip to reorder a root box */
+.box-grip { position: absolute; left: -44px; top: 0; width: 22px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 14px; letter-spacing: -3px; cursor: grab; opacity: 0; touch-action: none; user-select: none; border-radius: 3px; transition: opacity .12s; }
+.box.root:hover .box-grip, .box.root:focus-within .box-grip, .box.dragging .box-grip { opacity: 1; }
+.box-grip:hover { color: var(--text); background: #111; }
+.box-grip:active { cursor: grabbing; }

@@ -72,7 +72,7 @@
     const strip = (h) => h.replace(/<iframe[\s\S]*?<\/iframe>/gi, "");
     const bx = {};
     for (const [id, b] of Object.entries(boxes)) if (!b.root) bx[id] = { ...b, html: strip(b.html || "") };
-    const roots = rootOrder.filter((id) => boxes[id]).map((id) => ({ id, html: strip(boxes[id].html || "") }));
+    const roots = rootOrder.filter((id) => boxes[id]).map((id) => ({ id, html: strip(boxes[id].html || ""), gap: boxes[id].gap || 0 }));
     return { name: current.name, html: "", roots, boxes: bx, cols };
   }
 
@@ -167,7 +167,7 @@
     // runs of two or more blank lines. The linked-word ids stay the same, so every link keeps working.
     const migrated = !data.roots;
     for (const r of data.roots || (data.html ? splitRootHtml(data.html) : [])) {
-      boxes[r.id] = { root: true, col: 0, off: 0, html: r.html };
+      boxes[r.id] = { root: true, col: 0, off: 0, html: r.html, gap: r.gap || 0 };
       rootOrder.push(r.id);
     }
     for (const [bid, b] of Object.entries(data.boxes || {})) boxes[bid] = b;
@@ -707,7 +707,26 @@
       pushUndo();
       removeBox(id);
     });
-    bar.addEventListener("pointerdown", (e) => (b.root ? startRootDrag(e, id, el, bar) : startDrag(e, id, el, bar)));
+    if (b.root) {
+      // the strip spaces the box out (the order never changes); the grip on the left reorders
+      bar.title = "Drag down for more space above this box; double-click resets it. Drag the grip on the left to reorder.";
+      bar.addEventListener("pointerdown", (e) => startGapDrag(e, id, bar));
+      bar.addEventListener("dblclick", () => {
+        if (boxes[id] && boxes[id].gap) {
+          boxes[id].gap = 0;
+          redraw();
+          scheduleSave();
+        }
+      });
+      const grip = document.createElement("div");
+      grip.className = "box-grip";
+      grip.textContent = "\u22EE\u22EE";
+      grip.title = "Drag to reorder (or Alt+Up / Alt+Down)";
+      grip.addEventListener("pointerdown", (e) => startRootDrag(e, id, el, grip));
+      el.appendChild(grip);
+    } else {
+      bar.addEventListener("pointerdown", (e) => startDrag(e, id, el, bar));
+    }
   }
 
   /* ---------- undo for deleted notes ---------- */
@@ -750,6 +769,10 @@
       unwrap(a);
       const owner = host && host.closest(".box");
       if (owner && boxes[owner.dataset.id]) boxes[owner.dataset.id].html = host.innerHTML;
+    }
+    if (boxes[id] && boxes[id].root) {
+      const below = rootOrder[rootOrder.indexOf(id) + 1];
+      if (below && boxes[below]) boxes[below].gap = (boxes[below].gap || 0) + (boxes[id].gap || 0); // keep the layout from jumping
     }
     rootOrder = rootOrder.filter((x) => x !== id);
     delete boxes[id];
@@ -831,7 +854,50 @@
     if (a) a.classList.add("active");
   }
 
-  // Drag a root box up or down: the others make room live; it lands where its middle is.
+  // Drag the strip of a root box: it only changes the space above that box (in steps of 8px, never
+  // less than none). The order never changes and boxes never overlap: the ones below move with it.
+  function startGapDrag(e, id, bar) {
+    if (e.target.closest(".box-del")) return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    const startY = e.clientY;
+    const startGap = boxes[id].gap || 0;
+    setActive(id);
+    const move = (ev) => {
+      boxes[id].gap = Math.max(0, Math.round((startGap + ev.clientY - startY) / 8) * 8);
+      redraw();
+    };
+    const up = () => {
+      bar.removeEventListener("pointermove", move);
+      bar.removeEventListener("pointerup", up);
+      bar.removeEventListener("pointercancel", up);
+      deletionIsLatest = false;
+      scheduleSave();
+    };
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", up);
+    bar.addEventListener("pointercancel", up);
+  }
+
+  // Alt+Up / Alt+Down: move the box you are typing in one place up or down.
+  function moveRootBy(id, delta) {
+    const i = rootOrder.indexOf(id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= rootOrder.length) return;
+    const sel = window.getSelection();
+    const r = sel.rangeCount ? sel.getRangeAt(0) : null;
+    const saved = r && [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
+    rootOrder.splice(i, 1);
+    rootOrder.splice(j, 0, id);
+    syncRootDom();
+    redraw();
+    const body = boxEl(id).querySelector(".box-body");
+    body.focus();
+    if (saved && body.contains(saved[0])) sel.setBaseAndExtent(saved[0], saved[1], saved[2], saved[3]);
+    scheduleSave();
+  }
+
+  // Drag the grip of a root box: reorder. The others make room live; it lands where its middle is.
   function startRootDrag(e, id, el, bar) {
     if (e.target.closest(".box-del")) return;
     e.preventDefault();
@@ -952,6 +1018,7 @@
       const el = boxEl(id);
       if (!el) return;
       if (rootDrag && i === rootDrag.index) ry += rootDrag.h + ROOT_GAP;
+      ry += boxes[id].gap || 0; // extra space you dragged in above this box
       Object.assign(boxes[id], { col: 0, y: ry });
       el.style.display = "";
       el.style.width = colWidth(0) + "px";
@@ -1612,7 +1679,7 @@
 
   // Tab / Shift+Tab on a numbered line also changes its numbering style for the new depth, and
   // continues the numbers of the previous line at that depth (or starts again at 1 / i / a).
-  function retargetNumber(lines, k, dir) {
+  function retargetNumber(lines, k, dir, native = false) {
     const l = lines[k];
     if (!l || !l.el) return false;
     const text = l.el.textContent;
@@ -1634,12 +1701,33 @@
       break;
     }
     const tail = m.emoji ? m.emoji + m.emojiSep : "";
+    const next = newIndent + tokenOf(kind, value) + m.punct + m.sep + tail;
+    const sel = window.getSelection();
+    if (native && sel.rangeCount && sel.isCollapsed) {
+      // A plain caret: select the old marker and let the browser type the new one over it (so Ctrl+Z
+      // works, like in OneNote), then put the caret back: after the marker for an empty item,
+      // otherwise at the same place in the text.
+      const caret = sel.getRangeAt(0);
+      const pre = document.createRange();
+      pre.setStart(l.el, 0);
+      pre.setEnd(caret.startContainer, caret.startOffset);
+      const caretOff = pre.toString().length;
+      const [sn, so] = domPointAt(l.el, 0);
+      const [en, eo] = domPointAt(l.el, m.full.length);
+      const r0 = document.createRange();
+      r0.setStart(sn, so);
+      r0.setEnd(en, eo);
+      sel.removeAllRanges();
+      sel.addRange(r0);
+      document.execCommand("insertText", false, next);
+      const target = caretOff >= m.full.length ? caretOff + next.length - m.full.length : next.length;
+      const [cn, co] = domPointAt(l.el, target);
+      sel.collapse(cn, co);
+      return true;
+    }
+    // several selected lines: replace the text in place and keep the selection ends where they were
     const first = firstTextIn(l.el);
     if (!first || first.data.length < m.full.length || !first.data.startsWith(m.full)) return false;
-    const next = newIndent + tokenOf(kind, value) + m.punct + m.sep + tail;
-    // replaceData sends a caret that sat inside or at the end of the old marker to the start of the
-    // line; put it after the new marker instead (an empty "2. " item has its caret right there)
-    const sel = window.getSelection();
     const r = sel.rangeCount ? sel.getRangeAt(0) : null;
     const saved = r && [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
     first.replaceData(0, m.full.length, next);
@@ -1700,7 +1788,7 @@
 
   function editableHost() {
     const a = document.activeElement;
-    return a && a.closest ? a.closest("#editor, .box-body") : null;
+    return a && a.closest ? a.closest(".box-body, .cell") : null;
   }
 
   // The logical line holding the caret: its <div>, or the loose text before the first <div>.
@@ -1806,7 +1894,7 @@
       const lines = lineInfo(host);
       const k = ln ? lines.findIndex((l) => l.el === ln.block) : -1;
       if (e.shiftKey) {
-        if (k >= 0 && retargetNumber(lines, k, -1)) {
+        if (k >= 0 && retargetNumber(lines, k, -1, true)) {
           // numbered line: moved out and renumbered
         } else {
           const first = ln && firstText(ln.block);
@@ -1815,7 +1903,7 @@
           if (m) first.deleteData(0, m[0].length);
         }
       } else if (ln && isListMarker(parseMarker(ln.before + ln.after))) {
-        if (!(k >= 0 && retargetNumber(lines, k, 1))) {
+        if (!(k >= 0 && retargetNumber(lines, k, 1, true))) {
           ln.block.insertBefore(document.createTextNode(INDENT), ln.block.firstChild); // indent the bullet
         }
       } else {
@@ -2187,35 +2275,87 @@
   gridEl.addEventListener("input", (e) => {
     const cell = e.target.closest(".cell");
     if (!cell) return;
+    ensureFirstLineDiv(cell); // every line a <div>, so Enter / Tab / lists work in cells like in notes
     syncCell(cell);
     if (pruneLinks()) syncCell(cell);
     drawSheetLinks();
     scheduleSave();
   });
 
+  // Where the caret is inside a cell: on its first / last line (also visually, when a long line wraps)
+  // and at the very start / end of the text. Arrow keys leave the cell only from those edges.
+  function cellEdge(cell) {
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !sel.isCollapsed || !cell.contains(sel.anchorNode)) return null;
+    const ln = lineAtCaret(cell);
+    if (!ln) return null;
+    const lines = lineInfo(cell);
+    const k = ln.block === cell ? 0 : lines.findIndex((l) => l.el === ln.block);
+    const probe = sel.getRangeAt(0).cloneRange();
+    probe.collapse(true);
+    const rects = probe.getClientRects ? probe.getClientRects() : [];
+    const cr = rects.length ? rects[0] : probe.getBoundingClientRect();
+    const lineBox = ln.block.getBoundingClientRect();
+    const known = cr && (cr.height || cr.width);
+    return {
+      first: k <= 0,
+      last: k === lines.length - 1,
+      start: ln.before.length === 0,
+      end: ln.after.length === 0,
+      topLine: !known || cr.top - lineBox.top < LINE_H * 0.9,
+      bottomLine: !known || lineBox.bottom - cr.bottom < LINE_H * 0.9,
+    };
+  }
+
   gridEl.addEventListener("keydown", (e) => {
     const cell = e.target.closest(".cell");
-    if (!cell || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!cell || e.isComposing) return;
     const r = +cell.dataset.r;
     const c = +cell.dataset.c;
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault(); // Cmd/Ctrl+Enter: done with this cell, go down
+      if (r + 1 >= sheet.rows) addRow();
+      focusCell(r + 1, c);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") {
       if (pendingLink) cancelPendingLink("Link cancelled");
       else cell.blur();
       e.preventDefault();
-    } else if (e.key === "Tab") {
-      e.preventDefault();
-      let nr = r;
-      let nc = c + (e.shiftKey ? -1 : 1);
-      if (nc < 0) { nr--; nc = sheet.cols - 1; }
-      if (nc >= sheet.cols) { nr++; nc = 0; }
-      if (nr < 0) return;
-      if (nr >= sheet.rows) { addRow(); }
-      focusCell(nr, nc);
-    } else if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault(); // Enter moves down like a spreadsheet; Shift+Enter makes a new line in the cell
-      if (r + 1 >= sheet.rows) addRow();
-      focusCell(r + 1, c);
+      return;
     }
+    // Arrow keys move the caret inside the text and, from its edges, into the neighbouring cell.
+    // (Enter makes a new line in the cell, Tab indents: both are handled like in notes.)
+    if (!e.shiftKey && e.key.startsWith("Arrow")) {
+      const edge = cellEdge(cell);
+      if (!edge) return;
+      let to = null;
+      if (e.key === "ArrowLeft" && edge.first && edge.start) to = [r, c - 1];
+      else if (e.key === "ArrowRight" && edge.last && edge.end) to = [r, c + 1];
+      else if (e.key === "ArrowUp" && edge.first && edge.topLine) to = [r - 1, c];
+      else if (e.key === "ArrowDown" && edge.last && edge.bottomLine) to = [r + 1, c];
+      if (to && cellAt(to[0], to[1])) {
+        e.preventDefault();
+        focusCell(to[0], to[1]);
+      }
+    }
+  });
+
+  // Coming into a cell from the keyboard (or from the program) puts the caret at the end of its text,
+  // so typing continues there. A mouse click keeps the caret where you clicked.
+  let lastPointerAt = 0;
+  gridEl.addEventListener("pointerdown", () => { lastPointerAt = Date.now(); }, true);
+  gridEl.addEventListener("focusin", (e) => {
+    const cell = e.target.closest(".cell");
+    if (!cell || Date.now() - lastPointerAt < 500) return;
+    ensureFirstLineDiv(cell);
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
   });
 
   gridEl.addEventListener("paste", (e) => {
@@ -2454,6 +2594,15 @@
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyX" && editableHost() && cutLine(editableHost())) {
       e.preventDefault();
       return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      const host = editableHost();
+      const owner = host && host.closest(".box");
+      if (owner && boxes[owner.dataset.id] && boxes[owner.dataset.id].root) {
+        e.preventDefault();
+        moveRootBy(owner.dataset.id, e.key === "ArrowUp" ? -1 : 1);
+        return;
+      }
     }
     if (e.key === "Escape" && !historyEl.hidden) {
       closeHistory();

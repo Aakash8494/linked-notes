@@ -77,3 +77,8 @@ Single-user note app. Plain text with words/phrases linked to movable side notes
 - `payload()` saves `roots` (in order) + notes only; `html` is "". Server `docText` and backlinks read `roots` too.
 - Reorder: `startRootDrag` (live gap via `rootDrag`, lands where the middle is; `syncRootDom` keeps DOM order = visual order for Tab). New boxes: `newRoot` / `addRootBox`; third Enter at the end of a root box (two trailing blank lines) -> new box (in `handleListKeys`); `+` strips in `#addbox` (`renderAddStrips`). Delete: `removeBox` (cascades to notes linked from it, undoable, keeps one empty root).
 - The old `#blocks` overlay and `renderBlocks` are gone; `blocksOf` is only used for migration.
+
+## Latest changes (root spacing, sheet keys, markers)
+- Root boxes have `gap` (extra space above, px, steps of 8): `layout()` adds it before each box; the strip drag is `startGapDrag` (order never changes), the left grip `.box-grip` is `startRootDrag` (reorder), Alt+Up/Down is `moveRootBy`; deleting a root passes its gap to the box below; `roots[].gap` is saved.
+- Sheet cells are text hosts like notes: `editableHost()` returns `.cell`, so Enter / Tab / lists / emoji / cut-line work there through `handleListKeys`; the grid keydown only does arrows (`cellEdge`: leave the cell from its edges), Esc, Ctrl/Cmd+Enter; a focusin that does not follow a pointerdown puts the caret at the end; the cell input handler wraps the first line in a `<div>` (`ensureFirstLineDiv`).
+- `retargetNumber(..., native=true)` (single caret Tab / Shift+Tab) selects the old marker and lets `execCommand("insertText")` type the new one (undoable), then restores the caret by character offset (`domPointAt`); the selection-range path (`indentSelection`) still edits the text node in place.
