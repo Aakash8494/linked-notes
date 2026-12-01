@@ -23,11 +23,11 @@ html, body { margin: 0; background: var(--bg); color: var(--text); font-family: 
   padding: 12px 12px 8px 14px; color: var(--muted);
 }
 .sidebar-tools { display: flex; gap: 2px; }
-#history-btn, #new-sheet, #new-file {
+#history-btn, #new-transcript, #new-sheet, #new-file {
   background: none; border: 0; color: var(--muted);
   font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px;
 }
-#history-btn:hover, #history-btn:focus-visible, #new-sheet:hover, #new-sheet:focus-visible, #new-file:hover, #new-file:focus-visible { color: var(--text); }
+#history-btn:hover, #history-btn:focus-visible, #new-transcript:hover, #new-transcript:focus-visible, #new-sheet:hover, #new-sheet:focus-visible, #new-file:hover, #new-file:focus-visible { color: var(--text); }
 #files { list-style: none; margin: 0; padding: 0 6px; overflow-y: auto; flex: 1; }
 .file { display: flex; align-items: center; border-radius: 3px; }
 .file.dragging, .divider.dragging { opacity: .4; }
@@ -261,3 +261,20 @@ body.sheet-mode #canvas { padding-top: 40px; }
 .box.root:hover .box-grip, .box.root:focus-within .box-grip, .box.dragging .box-grip { opacity: 1; }
 .box-grip:hover { color: var(--text); background: #111; }
 .box-grip:active { cursor: grabbing; }
+
+/* transcript files: the text scrolls on the left, the notes on the right */
+.tr-pane, .tr-content { display: contents; }
+#lines, #folds, #colctl, #addbox { z-index: 4; }
+body.transcript-mode { overflow: hidden; }
+body.transcript-mode #canvas { padding: 0; height: 100vh; min-height: 0 !important; min-width: 0 !important; overflow: hidden; }
+body.transcript-mode #boxes { position: absolute; inset: 0; display: flex; }
+body.transcript-mode .tr-pane { display: block; position: relative; overflow: auto; height: 100%; }
+body.transcript-mode #tr-left { flex: 0 0 660px; border-right: 1px solid #1c1c1c; }
+body.transcript-mode #tr-right { flex: 1 1 0; min-width: 0; }
+body.transcript-mode .tr-content { display: block; position: relative; }
+body.transcript-mode .box.root .box-body.is-empty::before { content: "Paste the transcript here. Then select some text and press Alt+L to write a note about it."; }
+.box-src { padding: 0 0 4px; margin: 0 0 4px; border-bottom: 1px solid #1f2650; color: #8f9cff; font-size: 12px; line-height: 1.4; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.box-src:hover { color: #c3caff; }
+.box-src[hidden] { display: none; }
+.link.flash { animation: flashlink 1.2s ease-out; }
+#lines path.off { stroke-dasharray: 4 4; opacity: .7; }

@@ -65,7 +65,7 @@ type listItem struct {
 	Collapsed bool   `json:"collapsed"`
 	Type      string `json:"type,omitempty"`
 	Style     string `json:"style,omitempty"`
-	Kind      string `json:"kind,omitempty"` // "sheet" for a spreadsheet-style file; empty for notes
+	Kind      string `json:"kind,omitempty"` // "sheet" (grid of cells) or "transcript" (scrolling text + notes); empty for notes
 }
 
 type indexEntry struct {
@@ -119,7 +119,7 @@ func (s *store) readMeta(id string) (name, kind string) {
 	if meta.Name == "" {
 		meta.Name = "Untitled"
 	}
-	if meta.Type != "sheet" {
+	if meta.Type != "sheet" && meta.Type != "transcript" {
 		meta.Type = ""
 	}
 	return meta.Name, meta.Type
@@ -590,6 +590,9 @@ func (s *store) collection(w http.ResponseWriter, r *http.Request) {
 			fresh = map[string]any{"name": name, "type": "sheet", "sheet": map[string]any{
 				"rows": 30, "cols": 10, "cells": map[string]any{}, "links": []any{}, "colMult": map[string]any{},
 			}}
+		}
+		if in.Kind == "transcript" {
+			fresh = map[string]any{"name": name, "type": "transcript", "html": "", "roots": []any{}, "boxes": map[string]any{}, "cols": map[string]any{}}
 		}
 		b, _ := json.Marshal(fresh)
 		if err := writeAtomic(s.path(id), b); err != nil {

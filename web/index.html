@@ -12,6 +12,7 @@
     <span>Files</span>
     <span class="sidebar-tools">
       <button id="history-btn" type="button" title="Version history" aria-label="Version history">↺</button>
+      <button id="new-transcript" type="button" title="New transcript notes (scrolling text on the left, notes on the right)" aria-label="New transcript notes">☰</button>
       <button id="new-sheet" type="button" title="New sheet (grid of cells)" aria-label="New sheet">⊞</button>
       <button id="new-file" type="button" title="New file" aria-label="New file">+</button>
     </span>
@@ -27,7 +28,10 @@
   <div id="folds"></div>
   <div id="colctl"></div>
   <div id="addbox"></div>
-  <div id="boxes"></div>
+  <div id="boxes">
+    <div id="tr-left" class="tr-pane"><div id="tr-left-content" class="tr-content"></div></div>
+    <div id="tr-right" class="tr-pane"><div id="tr-right-content" class="tr-content"></div></div>
+  </div>
   <div id="sheet" hidden>
     <div id="sheet-bar">
       <button id="sheet-add-row" type="button">+ Row</button>

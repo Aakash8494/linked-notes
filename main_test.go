@@ -314,3 +314,34 @@ func TestRootBoxesInTextAndBacklinks(t *testing.T) {
 		t.Fatalf("backlink from a root box not found: %+v", got)
 	}
 }
+
+func TestTranscriptFiles(t *testing.T) {
+	s, _ := newTestStore(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/files", strings.NewReader(`{"name":"Lecture 1","kind":"transcript"}`))
+	rec := httptest.NewRecorder()
+	s.collection(rec, req)
+	var created listItem
+	json.Unmarshal(rec.Body.Bytes(), &created)
+	if rec.Code != 200 || created.Kind != "transcript" || created.Name != "Lecture 1" {
+		t.Fatalf("create failed: %d %s", rec.Code, rec.Body.String())
+	}
+	raw, _ := os.ReadFile(s.path(created.ID))
+	var doc map[string]any
+	json.Unmarshal(raw, &doc)
+	if doc["type"] != "transcript" {
+		t.Fatalf("file does not say it is a transcript file: %s", raw)
+	}
+	// a saved transcript file keeps its kind in the list and its text counts for versions
+	saved, _ := json.Marshal(map[string]any{"name": "Lecture 1", "type": "transcript", "html": "",
+		"roots": []map[string]any{{"id": "aaaaaaaa", "html": "<div>The mitochondria is the powerhouse</div>", "gap": 0}}, "boxes": map[string]any{}})
+	os.WriteFile(s.path(created.ID), saved, 0o644)
+	var kind string
+	for _, it := range s.list() {
+		if it.ID == created.ID {
+			kind = it.Kind
+		}
+	}
+	if kind != "transcript" || !strings.Contains(docText(saved), "powerhouse") {
+		t.Fatalf("kind %q, text %q", kind, docText(saved))
+	}
+}

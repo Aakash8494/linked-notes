@@ -98,3 +98,16 @@ The `⊞` button at the top of the file panel makes a new sheet: a grid of text 
 ## Files from before root boxes
 
 Older files kept the root text in one piece. When you open one, it is split into root boxes at every run of two or more blank lines (a single blank line stays inside the box), the file is saved in the new form, and every link keeps working. The version before is in the History panel if you want to look back.
+
+## Transcript notes (take notes on a lecture)
+
+The `☰` button at the top of the file panel makes a transcript file. It is for reading a long text, such as a lecture transcript, and writing your summaries and links next to it.
+
+- **Two panes that scroll on their own.** The text is on the left (paste the transcript into the box there, or several boxes if you like). The notes are on the right. The text can be as long as you want without moving your notes.
+- **Making notes:** select words in the text and press `Alt+L`, as in any notes file. A note appears at the top of the right pane (or in its place in the list) and you are in it, ready to write the summary. Notes can have their own links to more notes in further columns, exactly as before.
+- **Order of the notes:** the first column of notes is a list in the order of the words in the text, so reading down the notes follows the lecture. It is not level with the words, because the text is long. Drag the strip on top of a note to add space above it (the notes below move with it). Notes under other notes line up with their parent, as in a normal notes file.
+- **Source line:** every note starts with a small line `↩ the words it came from`. Click it and the left pane scrolls to those words, which flash. For a note under another note it scrolls the right pane to the parent.
+- **The other way:** click a linked word in the text and its note scrolls into view on the right and you can type in it.
+- **Lines:** the blue lines still join each word to its note. When the word (or the note) is scrolled out of view the line is dashed and stops at the edge of its pane, so you can see which way it goes. They redraw as you scroll either pane.
+- **Width:** hover the top of a column for 1x / 2x / 3x. The left pane is as wide as the text column.
+- Everything else is the same as in notes files: autosave, Cmd+S and History, `[[file links]]`, images, YouTube cards, bold / italic / underline, lists, folding, Word paste, and the cut-line shortcut. Pasting a long transcript from Word keeps its paragraphs.

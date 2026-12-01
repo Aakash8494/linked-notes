@@ -2,6 +2,29 @@
   const canvas = document.getElementById("canvas");
   const svg = document.getElementById("lines");
   const boxesEl = document.getElementById("boxes");
+  // Notes files draw every box on the canvas. A transcript file splits the canvas into two panes that
+  // scroll on their own: the root boxes (the transcript) on the left, the notes on the right. In a
+  // notes file the two layers are transparent wrappers (display: contents), so nothing changes.
+  const leftPane = document.getElementById("tr-left");
+  const rightPane = document.getElementById("tr-right");
+  const leftContent = document.getElementById("tr-left-content");
+  const rightContent = document.getElementById("tr-right-content");
+  let transcript = false; // the open file is a transcript file
+  const layerFor = (b) => (b.root ? leftContent : rightContent);
+  function clearBoxes() {
+    leftContent.replaceChildren();
+    rightContent.replaceChildren();
+  }
+  function setTranscript(on) {
+    transcript = on;
+    document.body.classList.toggle("transcript-mode", on);
+    if (!on) {
+      leftPane.style.flexBasis = "";
+      leftContent.style.minHeight = rightContent.style.minHeight = rightContent.style.minWidth = "";
+    } else {
+      canvas.style.minWidth = canvas.style.minHeight = "";
+    }
+  }
   const linkBtn = document.getElementById("link-btn");
   const statusEl = document.getElementById("status");
   const NS = "http://www.w3.org/2000/svg";
@@ -73,7 +96,9 @@
     const bx = {};
     for (const [id, b] of Object.entries(boxes)) if (!b.root) bx[id] = { ...b, html: strip(b.html || "") };
     const roots = rootOrder.filter((id) => boxes[id]).map((id) => ({ id, html: strip(boxes[id].html || ""), gap: boxes[id].gap || 0 }));
-    return { name: current.name, html: "", roots, boxes: bx, cols };
+    const out = { name: current.name, html: "", roots, boxes: bx, cols };
+    if (transcript) out.type = "transcript";
+    return out;
   }
 
   // manual = Cmd/Ctrl+S: also asks the server for a version of this exact text (it makes none
@@ -148,10 +173,11 @@
     undoStack.length = 0;
     deletionIsLatest = false;
     if (data.type === "sheet") {
+      setTranscript(false);
       boxes = {};
       rootOrder = [];
       cols = {};
-      boxesEl.replaceChildren();
+      clearBoxes();
       showSheet(data.sheet || {});
       window.scrollTo(0, 0);
       renderFiles();
@@ -160,6 +186,7 @@
       return;
     }
     hideSheet();
+    setTranscript(data.type === "transcript");
     cols = data.cols || {};
     boxes = {};
     rootOrder = [];
@@ -176,7 +203,7 @@
       boxes[rid] = { root: true, col: 0, off: 0, html: "" };
       rootOrder.push(rid);
     }
-    boxesEl.replaceChildren();
+    clearBoxes();
     for (const rid of rootOrder) renderBox(rid);
     for (const bid of Object.keys(boxes)) if (!boxes[bid].root) renderBox(bid);
     canvas.querySelectorAll(".link").forEach((a) => {
@@ -256,8 +283,8 @@
     const name = document.createElement("button");
     name.className = "file-name";
     name.type = "button";
-    name.textContent = (f.kind === "sheet" ? "\u229E " : "") + f.name;
-    name.title = f.name + (f.kind === "sheet" ? " (sheet)" : "");
+    name.textContent = (f.kind === "sheet" ? "\u229E " : f.kind === "transcript" ? "\u2630 " : "") + f.name;
+    name.title = f.name + (f.kind === "sheet" ? " (sheet)" : f.kind === "transcript" ? " (transcript notes)" : "");
     name.addEventListener("click", () => {
       if (!current || f.id !== current.id) openFile(f.id);
     });
@@ -388,6 +415,11 @@
     if (name) await createFile(name, "", "sheet");
   }
 
+  async function newTranscript() {
+    const name = (prompt("Name of the transcript notes", "Lecture") || "").trim();
+    if (name) await createFile(name, "", "transcript");
+  }
+
   async function addChild(f) {
     const name = (prompt(`New file inside "${f.name}"`, "Untitled") || "").trim();
     if (name) await createFile(name, f.id);
@@ -508,6 +540,7 @@
 
   document.getElementById("new-file").addEventListener("click", newFile);
   document.getElementById("new-sheet").addEventListener("click", newSheet);
+  document.getElementById("new-transcript").addEventListener("click", newTranscript);
 
   /* ---------- history ---------- */
 
@@ -692,8 +725,15 @@
     // older saves stored plain text in `text`
     body.innerHTML = b.html != null ? b.html : esc(b.text || "");
 
-    el.append(bar, body);
-    boxesEl.appendChild(el);
+    // in a transcript file every note shows where it came from; clicking it scrolls the text there
+    const src = document.createElement("div");
+    src.className = "box-src";
+    src.title = "Show this in the text it came from";
+    src.hidden = true;
+    src.addEventListener("click", () => revealAnchor(id));
+    if (b.root) el.append(bar, body);
+    else el.append(bar, src, body);
+    layerFor(b).appendChild(el);
 
     body.addEventListener("input", () => {
       cleanEmpty();
@@ -725,7 +765,8 @@
       grip.addEventListener("pointerdown", (e) => startRootDrag(e, id, el, grip));
       el.appendChild(grip);
     } else {
-      bar.addEventListener("pointerdown", (e) => startDrag(e, id, el, bar));
+      // in a transcript file the first column of notes is stacked in transcript order: the strip spaces it
+      bar.addEventListener("pointerdown", (e) => (transcript && boxes[id] && boxes[id].col === 1 ? startGapDrag(e, id, bar) : startDrag(e, id, el, bar)));
     }
   }
 
@@ -750,7 +791,7 @@
     if (!snap) return;
     boxes = snap.boxes;
     rootOrder = snap.order;
-    boxesEl.replaceChildren();
+    clearBoxes();
     for (const id of rootOrder) renderBox(id);
     for (const id of Object.keys(boxes)) if (!boxes[id].root) renderBox(id);
     redraw();
@@ -796,11 +837,11 @@
   // keep the root boxes in the page in the same order as on screen, so Tab goes top to bottom
   function syncRootDom() {
     const els = rootOrder.map(boxEl).filter(Boolean);
-    if (els.every((el, i) => el === boxesEl.querySelectorAll(".box.root")[i])) return;
+    if (els.every((el, i) => el === leftContent.querySelectorAll(".box.root")[i])) return;
     const focused = document.activeElement;
-    let anchorEl = boxesEl.firstChild;
+    let anchorEl = leftContent.firstChild;
     els.forEach((el) => {
-      if (el !== anchorEl) boxesEl.insertBefore(el, anchorEl);
+      if (el !== anchorEl) leftContent.insertBefore(el, anchorEl);
       else anchorEl = anchorEl.nextSibling;
     });
     if (focused && focused !== document.activeElement && focused.isConnected) focused.focus();
@@ -983,9 +1024,16 @@
   const colWidth = (col) => (cols[col] || (col === 0 ? 2 : 1)) * COL;
   const ROOT_GAP = 44; // space between two root boxes (the hover strip of the lower box and the "+" use it)
   let rootDrag = null; // { id, top, h, index } while a root box is being dragged
-  const rootTopOffset = () => parseFloat(getComputedStyle(canvas).paddingTop) || 40;
-  const rootLeftOffset = () => parseFloat(getComputedStyle(canvas).paddingLeft) || 48;
+  const rootTopOffset = () => (transcript ? 44 : parseFloat(getComputedStyle(canvas).paddingTop) || 40);
+  const rootLeftOffset = () => (transcript ? 56 : parseFloat(getComputedStyle(canvas).paddingLeft) || 48);
+  const NOTE_PAD = 36;  // transcript files: space left of the first column of notes (connector lines run here)
+  const NOTE_GAP = 22;  // transcript files: space between two notes of the first column
   function colLeft(col) {
+    if (transcript && col >= 1) {
+      let x = NOTE_PAD;
+      for (let k = 1; k < col; k++) x += colWidth(k) + GAP;
+      return x;
+    }
     let x = rootLeftOffset();
     if (col === 0) return x;
     x += colWidth(0) + GAP;
@@ -1033,6 +1081,7 @@
       el.style.left = colLeft(0) + "px";
       el.style.top = rootDrag.top + "px";
     }
+    if (transcript) leftPane.style.flexBasis = rootLeftOffset() + colWidth(0) + 56 + "px";
     const byCol = {};
     for (const id of Object.keys(boxes)) {
       const el = boxEl(id);
@@ -1052,6 +1101,26 @@
         boxEl(id).style.display = hide ? "none" : "";
         if (!hide) ids.push(id);
       }
+      // transcript files: the first column of notes is a list in the order of the words in the text,
+      // not level with them (the text is long and scrolls on its own); `gap` is the space you added above
+      if (transcript && col === 1) {
+        ids.sort((x, y) => {
+          const ax = anchor(x);
+          const ay = anchor(y);
+          if (ax && ay) return ax.compareDocumentPosition(ay) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+          return ax ? -1 : ay ? 1 : (boxes[x].y || 0) - (boxes[y].y || 0);
+        });
+        let ny = rootTopOffset();
+        for (const id of ids) {
+          const b = boxes[id];
+          ny += b.gap || 0;
+          Object.assign(b, { y: ny, ideal: ny, floor: ny });
+          boxEl(id).style.top = ny + "px";
+          ny += boxEl(id).offsetHeight + NOTE_GAP;
+        }
+        continue;
+      }
+      const cr = (transcript ? rightContent : canvas).getBoundingClientRect(); // where this column's coordinates start
       for (const id of ids) {
         const b = boxes[id];
         const a = anchor(id);
@@ -1059,7 +1128,7 @@
         if (r) {
           // top of the text's line box (not of the glyph box), so the first lines are level
           const lh = parseFloat(getComputedStyle(a).lineHeight) || r.height;
-          b.ideal = r.top - c.top - (lh - r.height) / 2;
+          b.ideal = r.top - cr.top - (lh - r.height) / 2;
           b.left = r.left;
         } else {
           b.ideal = (b.y || 0) - (b.off || 0);
@@ -1080,6 +1149,24 @@
 
   // Keep scrollable room past the furthest note so the canvas can be scrolled freely.
   function fitCanvas() {
+    if (transcript) {
+      let lh = 0;
+      let rh = 0;
+      let rw = 0;
+      for (const id of Object.keys(boxes)) {
+        const el = boxEl(id);
+        if (!el || el.style.display === "none") continue;
+        if (boxes[id].root) lh = Math.max(lh, boxes[id].y + el.offsetHeight);
+        else {
+          rh = Math.max(rh, boxes[id].y + el.offsetHeight);
+          rw = Math.max(rw, el.offsetLeft + el.offsetWidth);
+        }
+      }
+      leftContent.style.minHeight = lh + 240 + "px";
+      rightContent.style.minHeight = rh + 240 + "px";
+      rightContent.style.minWidth = rw + 80 + "px";
+      return;
+    }
     let w = 0, h = 0;
     for (const id of Object.keys(boxes)) {
       const el = boxEl(id);
@@ -1115,12 +1202,53 @@
     }
     layout();
     fitCanvas();
+    redrawOverlays();
+  }
+
+  // Everything drawn over the boxes (lines, fold arrows, "+" strips, column widths). It depends on where
+  // things are on screen, so it is also redone when either pane of a transcript file scrolls.
+  function redrawOverlays() {
+    if (sheet) return;
+    drawConnectors();
+    renderFolds();
+    renderColControls();
+    renderAddStrips();
+  }
+
+  let overlayQueued = false;
+  function scheduleOverlays() {
+    if (overlayQueued) return;
+    overlayQueued = true;
+    requestAnimationFrame(() => {
+      overlayQueued = false;
+      redrawOverlays();
+    });
+  }
+  leftPane.addEventListener("scroll", scheduleOverlays, { passive: true });
+  rightPane.addEventListener("scroll", scheduleOverlays, { passive: true });
+
+  // a point of the canvas, kept inside the visible part of a pane (and whether it had to move)
+  function clampToPane(yCanvas, pane, c) {
+    const pr = pane.getBoundingClientRect();
+    const lo = pr.top - c.top + 2;
+    const hi = pr.bottom - c.top - 2;
+    return yCanvas < lo ? [lo, true] : yCanvas > hi ? [hi, true] : [yCanvas, false];
+  }
+
+  function drawConnectors() {
     svg.replaceChildren();
     const c = canvas.getBoundingClientRect();
     for (const id of Object.keys(boxes)) {
       const a = anchor(id);
       const el = boxEl(id);
       if (el) el.classList.toggle("orphan", !a && !boxes[id].root);
+      const src = el && el.querySelector(".box-src");
+      if (src) {
+        const t = a ? a.textContent.replace(/\s+/g, " ").trim() : "";
+        const text = "\u21A9 " + (t.length > 90 ? t.slice(0, 90) + "\u2026" : t);
+        if (src.textContent !== text) src.textContent = text;
+        src.hidden = !transcript || !a;
+      }
       if (!a || !el) continue;
       const label = el.querySelector(".box-bar span");
       if (label.textContent !== a.textContent) label.textContent = a.textContent;
@@ -1130,21 +1258,66 @@
       if (!rects.length) continue;
       const first = rects[0];
       const last = rects[rects.length - 1];
-      const bx = el.offsetLeft;
-      const ax = last.right - c.left;                 // from the end of the linked text
-      const ay = last.bottom - c.top - 2;             // along the underline of its last line
-      const ty = el.offsetTop + (first.bottom - c.top - 2 - boxes[id].ideal); // into the note's first line
-      const vx = Math.max(ax, bx - GAP / 2);
+      const br = el.getBoundingClientRect();
+      const bx = transcript ? br.left - c.left : el.offsetLeft;
+      let ax = last.right - c.left;                   // from the end of the linked text
+      let ay = last.bottom - c.top - 2;               // along the underline of its last line
+      let ty;                                         // into the note's first line
+      if (transcript) {
+        const lineOffset = (first.bottom - first.top + LINE_H) / 2 - 2;
+        ty = br.top - c.top + (src && !src.hidden ? src.offsetHeight / 2 : lineOffset);
+      } else {
+        ty = el.offsetTop + (first.bottom - c.top - 2 - boxes[id].ideal);
+      }
+      let far = false;
+      if (transcript) {
+        // a word scrolled out of its pane (or a note out of its pane): the line stops at the pane's edge
+        const pa = a.closest(".tr-pane");
+        const pn = el.closest(".tr-pane");
+        let f1;
+        let f2;
+        if (pa) [ay, f1] = clampToPane(ay, pa, c);
+        if (pn) [ty, f2] = clampToPane(ty, pn, c);
+        far = !!(f1 || f2);
+      }
+      const vx = Math.max(ax, bx - (transcript ? NOTE_PAD / 2 : GAP / 2));
 
       const path = document.createElementNS(NS, "path");
       path.setAttribute("d", `M ${ax} ${ay} H ${vx} V ${ty} H ${bx}`);
       path.dataset.id = id;
+      if (far) path.classList.add("off");
       if (hotIds.has(id)) path.classList.add("hot");
       svg.appendChild(path);
     }
-    renderFolds();
-    renderColControls();
-    renderAddStrips();
+  }
+
+  // Scroll the pane that holds `el` so that `el` is in view (about a third from the top).
+  function bringIntoView(el) {
+    const pane = el.closest(".tr-pane");
+    if (!pane || !transcript) {
+      if (el.scrollIntoView) el.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
+    const pr = pane.getBoundingClientRect();
+    const er = el.getClientRects()[0] || el.getBoundingClientRect();
+    const top = Math.max(0, pane.scrollTop + (er.top - pr.top) - pr.height / 3);
+    let left = pane.scrollLeft;
+    if (er.right > pr.right - 12) left += er.right - pr.right + 40;
+    else if (er.left < pr.left + 12) left = Math.max(0, left - (pr.left - er.left) - 40);
+    if (pane.scrollTo) pane.scrollTo({ top, left, behavior: "smooth" });
+    else {
+      pane.scrollTop = top;
+      pane.scrollLeft = left;
+    }
+  }
+
+  // Click the "source" of a note (or its link): the text it came from scrolls into view and flashes.
+  function revealAnchor(id) {
+    const a = anchor(id);
+    if (!a) return;
+    bringIntoView(a);
+    a.classList.add("flash");
+    setTimeout(() => a.classList.remove("flash"), 1300);
   }
 
   /* ---------- lines, indentation and folding ---------- */
@@ -1328,6 +1501,35 @@
   function renderAddStrips() {
     addboxEl.replaceChildren();
     if (rootDrag) return;
+    if (transcript) {
+      const c = canvas.getBoundingClientRect();
+      const pr = leftPane.getBoundingClientRect();
+      const firstEl = boxEl(rootOrder[0]);
+      if (!firstEl) return;
+      const fr = firstEl.getBoundingClientRect();
+      const put = (index, yView) => {
+        if (yView < pr.top + 6 || yView > pr.bottom - 10) return; // out of sight
+        const strip = document.createElement("div");
+        strip.className = "add-strip";
+        strip.style.left = fr.left - c.left + "px";
+        strip.style.width = fr.width + "px";
+        strip.style.top = yView - c.top - 7 + "px";
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = "+";
+        b.title = "Add a box here";
+        b.setAttribute("aria-label", "Add a box here");
+        b.addEventListener("click", () => addRootBox(index));
+        strip.appendChild(b);
+        addboxEl.appendChild(strip);
+      };
+      put(0, fr.top - ROOT_GAP / 2);
+      rootOrder.forEach((id, i) => {
+        const el = boxEl(id);
+        if (el) put(i + 1, el.getBoundingClientRect().bottom + ROOT_GAP / 2);
+      });
+      return;
+    }
     const left = colLeft(0);
     const width = colWidth(0);
     const make = (index, y) => {
@@ -1360,11 +1562,24 @@
       const el = boxEl(id);
       if (el && el.style.display !== "none") used.add(boxes[id].col || 1);
     }
+    const cc = canvas.getBoundingClientRect();
     for (const col of [...used].sort((x, y) => x - y)) {
       const strip = document.createElement("div");
       strip.className = "col-ctl";
       strip.style.left = colLeft(col) + "px";
       strip.style.width = colWidth(col) + "px";
+      if (transcript) {
+        // at the top of the pane, over the column (wherever the pane is scrolled to)
+        const first = Object.keys(boxes).map(boxEl).find((el) => el && el.style.display !== "none" && (boxes[el.dataset.id].col || 1) === col);
+        const pane = col === 0 ? leftPane : rightPane;
+        const pr = pane.getBoundingClientRect();
+        if (!first) continue;
+        const fr = first.getBoundingClientRect();
+        if (fr.left > pr.right - 60 || fr.right < pr.left + 40) continue;
+        strip.style.left = fr.left - cc.left + "px";
+        strip.style.width = fr.width + "px";
+        strip.style.top = pr.top - cc.top + 6 + "px";
+      }
       const pill = document.createElement("div");
       pill.className = "col-pill";
       const cur = cols[col] || (col === 0 ? 2 : 1);
@@ -1401,6 +1616,10 @@
         if (!l.parent || l.hidden) return;
         const rect = lineRect(l);
         const top = l.el ? rect.top - c.top : rect.top - c.top - (LINE_H - rect.height) / 2;
+        if (transcript) {
+          const pr = host.closest(".tr-pane").getBoundingClientRect(); // lines scrolled out of the pane get no arrow
+          if (top + c.top < pr.top + 2 || top + c.top > pr.bottom - 14) return;
+        }
         const b = document.createElement("button");
         b.type = "button";
         b.className = "fold-btn" + (l.folded ? " collapsed" : "");
@@ -2555,6 +2774,7 @@
     if (!a || e.altKey) return;
     setActive(a.dataset.id);
     focusBox(a.dataset.id);
+    if (transcript && boxEl(a.dataset.id)) bringIntoView(boxEl(a.dataset.id));
   });
 
   document.addEventListener("selectionchange", () => {
